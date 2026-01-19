@@ -24,5 +24,7 @@ fastapi dev main.py
 ## Available Endpoints
 
 `/api/openalex/orcid` | Has ORCID, names, and OpenAlex ID (if available) -- no randomization
+
 `/api/openalex/orcid/randomized` | Has ORCID, names, and OpenAlex ID (if available) -- randomized with the constraint of authors with an ORCID
+
 `/api/openalex/id/randomized` | Has OpenAlex ID, names, ORCID (if available) -- randomized by choosing a random index
