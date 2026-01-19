@@ -1,0 +1,28 @@
+# S-Index
+
+Repo for the s-index API thingy. 
+
+## Set up
+
+Clone the repo, then make a virtual environment for it where you please; perhaps in the project directory or the parent of it.
+
+```bash
+python3 -m venv path/to/venv
+```
+
+Next, use `pip` to install the dependencies.
+
+```bash
+python3 -m pip install -r requirements.txt
+```
+
+Once installed, you can run the server. If not already there, `cd` into the project directory. Then run:
+```bash
+fastapi dev main.py
+``` 
+
+## Available Endpoints
+
+`/api/openalex/orcid` | Has ORCID, names, and OpenAlex ID (if available) -- no randomization
+`/api/openalex/orcid/randomized` | Has ORCID, names, and OpenAlex ID (if available) -- randomized with the constraint of authors with an ORCID
+`/api/openalex/id/randomized` | Has OpenAlex ID, names, ORCID (if available) -- randomized by choosing a random index
