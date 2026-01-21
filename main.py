@@ -138,7 +138,7 @@ async def openalex_rand_ids():
         researchers_by_id[openalex_id] = {
             "orcid": orcid,
             "display_name": display_name,
-            "raw_name": raw_name
+            "raw_name": raw_name,
         }
 
     researchers = []
@@ -147,7 +147,8 @@ async def openalex_rand_ids():
             "openalex_id": id,
             "orcid": author_info["orcid"],
             "raw_name": author_info["raw_name"], 
-            "display_name": author_info["display_name"]
+            "display_name": author_info["display_name"],
+            "team_size": num_authors
         })
 
     return {
