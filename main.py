@@ -10,15 +10,35 @@ async def get_datacite_orcids():
     async with httpx.AsyncClient() as client:
         res = await client.get(url)
 
-async def get_openalex_sample(sample: int, per_page: int, includ_xpac: bool = False):
+async def get_openalex_sample(sample: int, per_page: int, include_xpac: bool = False): 
     xpac = ''
-    if includ_xpac == True:
+    if include_xpac == True:
         xpac = "include_xpac=true&"
     url = f"https://api.openalex.org/works?{xpac}filter=type:types/dataset,has_orcid:true&sample={sample}&per-page={per_page}"
     async with httpx.AsyncClient() as client:
         res = await client.get(url)
         return res.json()
+
+async def get_openalex_author_num_datasets(openalex_id: str, include_xpac: bool = False) -> int:
+    xpac = ''
+    if include_xpac == True:
+        xpac = "include_xpac=true&"
+    url = f"https://api.openalex.org/works?{xpac}filter=author.id:{openalex_id},type:dataset&per-page=1"
+    async with httpx.AsyncClient() as client:
+        res = await client.get(url)
+        data = res.json()
+        return data["meta"]["count"]
     
+async def get_openalex_author_info(openalex_id: str, include_xpac: bool = False):
+    if include_xpac == True:
+        xpac = "include_xpac=true&"
+    url = f"https://api.openalex.org/{openalex_id}"
+    async with httpx.AsyncClient() as client:
+        res = await client.get(url)
+        data = res.json()
+        return data
+
+
 @app.get("/")
 async def root():
     return {"message": "Hello World"}
@@ -133,4 +153,26 @@ async def openalex_rand_ids():
     return {
         "count": len(researchers),
         "researchers": researchers 
+    }
+
+
+# Endpoint to fetch more information for a single author; needs their OpenAlex ID
+@app.get("/api/openalex/id/{openalex_id}")
+async def openalex_detailed_author_info(openalex_id: str):
+    num_datasets = await get_openalex_author_num_datasets(openalex_id)
+    data = await get_openalex_author_info(openalex_id)
+    cited_by_count = data["cited_by_count"]
+    summary_stats = data["summary_stats"]
+    longest_name = data["longest_name"]
+    parsed_longest_name = data["parsed_longest_name"]
+    orcid = rm_id_prefix(data["orcid"])
+
+    return {
+        "openalex_id": openalex_id,
+        "orcid": orcid,
+        "longest_name": longest_name,
+        "num_datasets": num_datasets,
+        "cited_by_count": cited_by_count,
+        "summary_stats": summary_stats,
+        "parsed_longest_name": parsed_longest_name
     }

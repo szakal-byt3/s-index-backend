@@ -28,3 +28,5 @@ fastapi dev main.py
 `/api/openalex/orcid/randomized` | Has ORCID, names, and OpenAlex ID (if available) -- randomized with the constraint of authors with an ORCID
 
 `/api/openalex/id/randomized` | Has OpenAlex ID, names, ORCID (if available) -- randomized by choosing a random index
+
+`/api/openalex/id/{openalex_id}` | Fetches more info on a specific author when given their OpenAlex ID 
