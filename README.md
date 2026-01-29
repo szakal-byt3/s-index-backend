@@ -29,4 +29,6 @@ fastapi dev main.py
 
 `/api/openalex/id/randomized` | Has OpenAlex ID, names, ORCID (if available) -- randomized by choosing a random index
 
-`/api/openalex/id/{openalex_id}` | Fetches more info on a specific author when given their OpenAlex ID 
+`/api/openalex/id/{openalex_id}` | Fetches more info on a specific author when given their OpenAlex ID
+
+`/api/openalex/data?sample_size=10&seed=0&csv=false` | **Main endpoint** - Calculates S-index for a random sample of authors. Returns JSON by default, or CSV if `csv=true`. 

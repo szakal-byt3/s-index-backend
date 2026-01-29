@@ -10,10 +10,18 @@ import random
 import io
 import time
 
+# Constants
+OPENALEX_API_BASE = "https://api.openalex.org"
+REQUEST_TIMEOUT = 30.0
+
+def xpac_param(include_xpac: bool) -> str:
+    """Return xpac query parameter if enabled."""
+    return "include_xpac=true&" if include_xpac else ""
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Manage the lifespan of the FastAPI application."""
-    app.state.http = httpx.AsyncClient()
+    app.state.http = httpx.AsyncClient(timeout=REQUEST_TIMEOUT)
     yield
     await app.state.http.aclose()
 
@@ -28,10 +36,8 @@ async def get_datacite_orcids():
 
 async def get_sample_unfiltered(sample: int, per_page: int, include_xpac: bool = False):
     """Fetch a raw sample of datasets from OpenAlex without filtering."""
-    xpac = ''
-    if include_xpac == True:
-        xpac = "include_xpac=true&"
-    url = f"https://api.openalex.org/works?{xpac}filter=type:types/dataset,authors_count:>0&sample={sample}&per-page={per_page}"
+    xpac = xpac_param(include_xpac)
+    url = f"{OPENALEX_API_BASE}/works?{xpac}filter=type:types/dataset,authors_count:>0&sample={sample}&per-page={per_page}"
     client = app.state.http
     res = await client.get(url)
     return res.json()
@@ -39,7 +45,7 @@ async def get_sample_unfiltered(sample: int, per_page: int, include_xpac: bool =
 async def check_for_openalex_id(orcid: str) -> str | None:
     """Look up OpenAlex ID for an author by their ORCID."""
     client = app.state.http
-    url = f"https://api.openalex.org/authors/https://orcid.org/{orcid}&select=id,orcid"
+    url = f"{OPENALEX_API_BASE}/authors/https://orcid.org/{orcid}?select=id,orcid"
     
     try:
         res = await client.get(url)
@@ -51,7 +57,7 @@ async def check_for_openalex_id(orcid: str) -> str | None:
             raise
 
     data = res.json()
-    if data["id"] != None:
+    if data["id"] is not None:
         return data["id"]
     return None
 
@@ -67,7 +73,7 @@ async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = Fa
             "message": f"Please keep target sample size <= {max_sample / sample_factor}"
         }
 
-    xpac = '' if not include_xpac else "include_xpac=true&"
+    xpac = xpac_param(include_xpac)
     researchers_by_id = {}
     client = app.state.http
     cur_page = 1
@@ -76,7 +82,7 @@ async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = Fa
     
     while len(researchers_by_id) < target_sample_size:
         url = (
-            f"https://api.openalex.org/works?{xpac}"
+            f"{OPENALEX_API_BASE}/works?{xpac}"
             f"filter=type:types/dataset,authors_count:>0&sample={sample}&seed={seed}"
             f"&per-page={per_page}&page={cur_page}&select=authorships"
         )
@@ -94,13 +100,13 @@ async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = Fa
                 if cur_author_id == "A9999999999":
                     continue
 
-                if cur_author_id != None:
+                if cur_author_id is not None:
                     indexes_with_ids.append(i)
 
                 # If orcid available, run additional check for OpenAlex ID
-                elif cur_author_orcid != None:
+                elif cur_author_orcid is not None:
                     id_check = await check_for_openalex_id(cur_author_orcid)
-                    if id_check != None:
+                    if id_check is not None:
                         result["authorships"][i]["author"]["id"] = id_check
                         indexes_with_ids.append(i)
             
@@ -121,7 +127,7 @@ async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = Fa
             }
         
         cur_page += 1
-        if cur_page > last_page or data["results"] == []:
+        if cur_page > last_page or not data["results"]:
             break
 
     researchers = []
@@ -137,13 +143,9 @@ async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = Fa
 
 async def get_author_num_datasets_openalex(id: str, include_xpac: bool = False, use_orcid: bool = False) -> int:
     """Get the total number of datasets authored by a researcher."""
-    xpac = ''
-    id_type = "id"
-    if include_xpac == True:
-        xpac = "include_xpac=true&"
-    if use_orcid == True:
-        id_type = "orcid"
-    url = f"https://api.openalex.org/works?{xpac}filter=author.{id_type}:{id},type:dataset&per-page=1&select=id"
+    xpac = xpac_param(include_xpac)
+    id_type = "orcid" if use_orcid else "id"
+    url = f"{OPENALEX_API_BASE}/works?{xpac}filter=author.{id_type}:{id},type:dataset&per-page=1&select=id"
     client = app.state.http
     res = await client.get(url)
     res.raise_for_status()
@@ -152,12 +154,10 @@ async def get_author_num_datasets_openalex(id: str, include_xpac: bool = False, 
     
 async def get_author_info_openalex(id: str, include_xpac: bool = False, use_orcid: bool = False):
     """Fetch full author profile from OpenAlex."""
-    xpac = ''
-    if include_xpac == True:
-        xpac = "include_xpac=true&"
-    if use_orcid == True:
+    xpac = xpac_param(include_xpac)
+    if use_orcid:
         id = f"https://orcid.org/{id}"
-    url = f"https://api.openalex.org/authors/{id}"
+    url = f"{OPENALEX_API_BASE}/authors/{xpac}{id}"
     client = app.state.http
     res = await client.get(url)
     res.raise_for_status()
@@ -166,12 +166,10 @@ async def get_author_info_openalex(id: str, include_xpac: bool = False, use_orci
 
 async def get_author_stats(id: str, include_xpac: bool = False, use_orcid: bool = False):
     """Fetch citation count and summary stats (h-index, etc.) for an author."""
-    xpac = ''
-    if include_xpac == True:
-        xpac = "include_xpac=true&"
-    if use_orcid == True:
+    xpac = xpac_param(include_xpac)
+    if use_orcid:
         id = f"https://orcid.org/{id}"
-    url = f"https://api.openalex.org/authors/{id}?select=cited_by_count,summary_stats"
+    url = f"{OPENALEX_API_BASE}/authors/{xpac}{id}?select=cited_by_count,summary_stats"
     client = app.state.http
     res = await client.get(url)
     res.raise_for_status()
@@ -180,13 +178,9 @@ async def get_author_stats(id: str, include_xpac: bool = False, use_orcid: bool 
 
 async def get_datasets_by_researcher_openalex(id: str, include_xpac: bool = False, use_orcid: bool = False) -> tuple[list[Work], dict[str,int], dict[str,int]]:
     """Fetch all cited datasets by an author, with domain and journal counts."""
-    xpac = ''
+    xpac = xpac_param(include_xpac)
     cursor = '*'
-    id_type = "id"
-    if include_xpac == True:
-        xpac = "include_xpac=true&"
-    if use_orcid == True:
-        id_type = "orcid"
+    id_type = "orcid" if use_orcid else "id"
 
     domain_counts: dict[str, int] = {
         "Life Sciences": 0,
@@ -206,7 +200,7 @@ async def get_datasets_by_researcher_openalex(id: str, include_xpac: bool = Fals
     datasets = []
     client = app.state.http
     while True:
-        url = f"https://api.openalex.org/works?{xpac}filter=author.{id_type}:{id},type:dataset,cited_by_count:>0&per-page=200&cursor={cursor}"
+        url = f"{OPENALEX_API_BASE}/works?{xpac}filter=author.{id_type}:{id},type:dataset,cited_by_count:>0&per-page=200&cursor={cursor}"
         res = await client.get(url)
         print(f"  [Datasets] Fetching page for author {id}...")
         res.raise_for_status()
@@ -257,24 +251,21 @@ async def get_datasets_by_researcher_openalex(id: str, include_xpac: bool = Fals
                 # field=field,
                 authors=authors
             ))
-        if cursor == None or data["results"] == []:
+        if cursor is None or not data["results"]:
             break
     return datasets, domain_counts, data_journal_counts
     
 
 async def get_citing_works_openalex(work_id: str, include_xpac: bool = False) -> list[Work]:
     """Fetch all works that cite a given work."""
-    xpac = ''
+    xpac = xpac_param(include_xpac)
     cursor = '*'
-    if include_xpac == True:
-        xpac = "include_xpac=true&"
-    
     works = []
 
     client = app.state.http
     while True:
         url = (
-            f"https://api.openalex.org/works?{xpac}filter=cites:{work_id}&per-page=200"
+            f"{OPENALEX_API_BASE}/works?{xpac}filter=cites:{work_id}&per-page=200"
             f"&select=id,doi,title,type,authorships,primary_topic&cursor={cursor}"
         )
         res = await client.get(url)
@@ -309,7 +300,7 @@ async def get_citing_works_openalex(work_id: str, include_xpac: bool = False) ->
                 # field=field,
                 authors=authors
             ))
-        if cursor == None or data["results"] == []:
+        if cursor is None or not data["results"]:
             break
     return works
 
@@ -344,7 +335,7 @@ async def has_direct_publication(id: str) -> bool:
     PUB_TYPES = ["article", "book-chapter", "dissertation", "preprint", "book", "review", "letter", "report"]
     PUB_FILTER = "|".join(PUB_TYPES)
     url = (
-        f"https://api.openalex.org/works?include_xpac=true&filter=cites:{id},"
+        f"{OPENALEX_API_BASE}/works?include_xpac=true&filter=cites:{id},"
         f"type:{PUB_FILTER}&per-page=1&select=id,doi,type"
     )
     client = app.state.http
@@ -420,7 +411,7 @@ async def openalex_orcids():
     researchers_by_orcid = {}
     for result in data["results"]:
         for author in result["authorships"]:
-            if author["author"]["orcid"] != None:
+            if author["author"]["orcid"] is not None:
                 openalex_id = rm_id_prefix(author["author"]["id"])
                 display_name = author["author"]["display_name"]
                 raw_name = author["raw_author_name"]
@@ -456,7 +447,7 @@ async def openalex_unfiltered_rand_orcids():
     for result in data["results"]:
         indexes_with_orcids = []
         for i in range(len(result["authorships"])):
-            if result["authorships"][i]["author"]["orcid"] != None:
+            if result["authorships"][i]["author"]["orcid"] is not None:
                 indexes_with_orcids.append(i)
         if not indexes_with_orcids:
             continue  # Skip datasets where no authors have ORCIDs

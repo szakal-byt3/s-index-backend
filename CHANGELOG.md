@@ -182,3 +182,116 @@ async def openalex_detailed_author_info_by_orcid(orcid: str):  # Unique name
 ```
 
 **Impact:** Code quality improvement - clearer function naming for maintainability.
+
+---
+
+### Code Improvements
+
+#### Streamlined xpac Parameter Handling
+Created a centralized helper function `xpac_param()` to consistently handle the `include_xpac` parameter across all API functions. Previously, some functions used multi-line if/else blocks while others used inline conditionals.
+
+**Before (varied implementations):**
+```python
+xpac = ''
+if include_xpac == True:
+    xpac = "include_xpac=true&"
+```
+
+**After (consistent helper):**
+```python
+def xpac_param(include_xpac: bool) -> str:
+    """Return xpac query parameter if enabled."""
+    return "include_xpac=true&" if include_xpac else ""
+
+# Usage:
+xpac = xpac_param(include_xpac)
+```
+
+---
+
+#### Fixed Inconsistent Boolean Comparison Styles
+Changed explicit boolean comparisons (`== True`) to pythonic style throughout the codebase.
+
+**Before:**
+```python
+if include_xpac == True:
+if use_orcid == True:
+```
+
+**After:**
+```python
+if include_xpac:
+if use_orcid:
+# Or using ternary:
+id_type = "orcid" if use_orcid else "id"
+```
+
+---
+
+#### Fixed Inconsistent None Comparison Styles
+Changed `!= None` and `== None` to pythonic `is not None` and `is None` throughout the codebase.
+
+**Before:**
+```python
+if data["id"] != None:
+if cur_author_id != None:
+if cursor == None:
+```
+
+**After:**
+```python
+if data["id"] is not None:
+if cur_author_id is not None:
+if cursor is None:
+```
+
+---
+
+#### Centralized OpenAlex Base URL
+Added a constant `OPENALEX_API_BASE` to avoid hardcoding the API URL in multiple places.
+
+```python
+OPENALEX_API_BASE = "https://api.openalex.org"
+```
+
+---
+
+#### Added HTTP Request Timeout
+Added a 30-second timeout to the `httpx.AsyncClient` to prevent requests from hanging indefinitely.
+
+```python
+REQUEST_TIMEOUT = 30.0
+app.state.http = httpx.AsyncClient(timeout=REQUEST_TIMEOUT)
+```
+
+---
+
+#### Enhanced Terminal Output
+- Added progress tracking showing `[x/total]` for batch operations
+- Added ETA estimates showing remaining time and average time per author
+- Added contextual prefixes like `[Data Endpoint]`, `[Datasets]`, `[S-Index]`, `[Citations]`
+
+**Example output:**
+```
+[7/8] Author A5086806278 - K. Ida (~1s remaining, avg 0.3s/author)
+  Fetching datasets...
+  [Datasets] Fetching page for author A5086806278...
+  [Datasets] Fetching page for author A5086806278...
+  [S-Index] Calculating for 1 dataset(s)...
+  [Citations] Fetching works citing https://openalex.org/W4389524927...
+  [Citations] Fetching works citing https://openalex.org/W4389524927...
+    [S-Index] Found 1 citing work(s) for dataset
+  S-Index calculated: 15
+  Fetched author stats (h-index: 59)
+  Complete: 436430 dataset(s) total
+```
+
+---
+
+#### Added Function Docstrings
+Added one-liner docstrings to all functions for better code documentation.
+
+---
+
+#### Flagged Unused Function
+Added a comment to `get_datacite_orcids()` indicating it is unused but kept for potential future use.
