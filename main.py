@@ -4,19 +4,40 @@ from contextlib import asynccontextmanager
 from utils import remove_id_url_prefix as rm_id_prefix
 from classes import Work, Author
 from enums import DataJournal
+from dotenv import load_dotenv
 import pandas as pd
 import httpx
 import random
 import io
 import time
+import os
+
+load_dotenv()
+
+# Warn if API key is missing
+if not os.getenv("OPENALEX_API_KEY"):
+    print("WARNING: OPENALEX_API_KEY not set. You are limited to 100 API credits/day.")
+    print("Get a free API key at: https://openalex.org/settings/api")
 
 # Constants
 OPENALEX_API_BASE = "https://api.openalex.org"
 REQUEST_TIMEOUT = 30.0
+OPENALEX_API_KEY = os.getenv("OPENALEX_API_KEY")
+
+def api_key() -> str:
+    """Return api_key query parameter if configured."""
+    return f"api_key={OPENALEX_API_KEY}&" if OPENALEX_API_KEY else ""
 
 def xpac_param(include_xpac: bool) -> str:
     """Return xpac query parameter if enabled."""
     return "include_xpac=true&" if include_xpac else ""
+
+def has_api_error(data: dict) -> bool:
+    """Check if API response contains an error and log it. Returns True if error found."""
+    if isinstance(data, dict) and "error" in data:
+        print(f"[API Error] {data.get('error')}: {data.get('message', 'No message')}")
+        return True
+    return False
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -37,15 +58,23 @@ async def get_datacite_orcids():
 async def get_sample_unfiltered(sample: int, per_page: int, include_xpac: bool = False):
     """Fetch a raw sample of datasets from OpenAlex without filtering."""
     xpac = xpac_param(include_xpac)
-    url = f"{OPENALEX_API_BASE}/works?{xpac}filter=type:types/dataset,authors_count:>0&sample={sample}&per-page={per_page}"
+    url = f"{OPENALEX_API_BASE}/works?{api_key()}{xpac}filter=type:types/dataset,authors_count:>0&sample={sample}&per-page={per_page}"
     client = app.state.http
-    res = await client.get(url)
-    return res.json()
+    try:
+        res = await client.get(url)
+        res.raise_for_status()
+    except httpx.HTTPStatusError as e:
+        return {"error": "OpenAlex API error", "message": str(e)}
+
+    data = res.json()
+    if "error" in data or "results" not in data:
+        return {"error": "OpenAlex API error", "message": data.get("message", str(data))}
+    return data
 
 async def check_for_openalex_id(orcid: str) -> str | None:
     """Look up OpenAlex ID for an author by their ORCID."""
     client = app.state.http
-    url = f"{OPENALEX_API_BASE}/authors/https://orcid.org/{orcid}?select=id,orcid"
+    url = f"{OPENALEX_API_BASE}/authors/https://orcid.org/{orcid}?{api_key()}select=id,orcid"
     
     try:
         res = await client.get(url)
@@ -82,13 +111,16 @@ async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = Fa
     
     while len(researchers_by_id) < target_sample_size:
         url = (
-            f"{OPENALEX_API_BASE}/works?{xpac}"
+            f"{OPENALEX_API_BASE}/works?{api_key()}{xpac}"
             f"filter=type:types/dataset,authors_count:>0&sample={sample}&seed={seed}"
             f"&per-page={per_page}&page={cur_page}&select=authorships"
         )
 
         res = await client.get(url)
         data = res.json()
+
+        if "error" in data or "results" not in data:
+            return {"error": "OpenAlex API error", "message": data.get("message", str(data))}
 
         for result in data["results"]:
             indexes_with_ids = []
@@ -145,7 +177,7 @@ async def get_author_num_datasets_openalex(id: str, include_xpac: bool = False, 
     """Get the total number of datasets authored by a researcher."""
     xpac = xpac_param(include_xpac)
     id_type = "orcid" if use_orcid else "id"
-    url = f"{OPENALEX_API_BASE}/works?{xpac}filter=author.{id_type}:{id},type:dataset&per-page=1&select=id"
+    url = f"{OPENALEX_API_BASE}/works?{api_key()}{xpac}filter=author.{id_type}:{id},type:dataset&per-page=1&select=id"
     client = app.state.http
     res = await client.get(url)
     res.raise_for_status()
@@ -157,7 +189,7 @@ async def get_author_info_openalex(id: str, include_xpac: bool = False, use_orci
     xpac = xpac_param(include_xpac)
     if use_orcid:
         id = f"https://orcid.org/{id}"
-    url = f"{OPENALEX_API_BASE}/authors/{xpac}{id}"
+    url = f"{OPENALEX_API_BASE}/authors/{id}?{api_key()}{xpac}"
     client = app.state.http
     res = await client.get(url)
     res.raise_for_status()
@@ -169,7 +201,7 @@ async def get_author_stats(id: str, include_xpac: bool = False, use_orcid: bool 
     xpac = xpac_param(include_xpac)
     if use_orcid:
         id = f"https://orcid.org/{id}"
-    url = f"{OPENALEX_API_BASE}/authors/{xpac}{id}?select=cited_by_count,summary_stats"
+    url = f"{OPENALEX_API_BASE}/authors/{id}?{api_key()}{xpac}select=cited_by_count,summary_stats"
     client = app.state.http
     res = await client.get(url)
     res.raise_for_status()
@@ -199,13 +231,15 @@ async def get_datasets_by_researcher_openalex(id: str, include_xpac: bool = Fals
 
     datasets = []
     client = app.state.http
+    page_num = 1
     while True:
-        url = f"{OPENALEX_API_BASE}/works?{xpac}filter=author.{id_type}:{id},type:dataset,cited_by_count:>0&per-page=200&cursor={cursor}"
+        url = f"{OPENALEX_API_BASE}/works?{api_key()}{xpac}filter=author.{id_type}:{id},type:dataset,cited_by_count:>0&per-page=200&cursor={cursor}"
         res = await client.get(url)
-        print(f"  [Datasets] Fetching page for author {id}...")
+        print(f"  [Datasets] Fetching page {page_num}...")
         res.raise_for_status()
         data = res.json()
         cursor = data["meta"]["next_cursor"]
+        page_num += 1
 
         for dataset in data["results"]:
             authors = []
@@ -265,11 +299,10 @@ async def get_citing_works_openalex(work_id: str, include_xpac: bool = False) ->
     client = app.state.http
     while True:
         url = (
-            f"{OPENALEX_API_BASE}/works?{xpac}filter=cites:{work_id}&per-page=200"
+            f"{OPENALEX_API_BASE}/works?{api_key()}{xpac}filter=cites:{work_id}&per-page=200"
             f"&select=id,doi,title,type,authorships,primary_topic&cursor={cursor}"
         )
         res = await client.get(url)
-        print(f"  [Citations] Fetching works citing {work_id}...")
         res.raise_for_status()
         data = res.json()
         cursor = data["meta"]["next_cursor"]
@@ -335,7 +368,7 @@ async def has_direct_publication(id: str) -> bool:
     PUB_TYPES = ["article", "book-chapter", "dissertation", "preprint", "book", "review", "letter", "report"]
     PUB_FILTER = "|".join(PUB_TYPES)
     url = (
-        f"{OPENALEX_API_BASE}/works?include_xpac=true&filter=cites:{id},"
+        f"{OPENALEX_API_BASE}/works?{api_key()}include_xpac=true&filter=cites:{id},"
         f"type:{PUB_FILTER}&per-page=1&select=id,doi,type"
     )
     client = app.state.http
@@ -350,15 +383,16 @@ async def calculate_s_index(id: str, datasets: list[Work], include_xpac: bool = 
     """Calculate the S-index: count of unique non-coauthor researchers who cited the author's datasets."""
     if not datasets:
         return 0
-    print(f"  [S-Index] Calculating for {len(datasets)} dataset(s)...")
+    total_datasets = len(datasets)
+    print(f"  [S-Index] Calculating for {total_datasets} dataset(s)...")
     all_valid_users: set[str] = set()
 
-    for dataset in datasets:
+    for idx, dataset in enumerate(datasets, start=1):
         coauthors = get_coauthor_ids(id, dataset)
         users: set[str] = set()
 
         citing_works = await get_citing_works_openalex(dataset.id, include_xpac)
-        print(f"    [S-Index] Found {len(citing_works)} citing work(s) for dataset")
+        print(f"    [S-Index] Dataset {idx}/{total_datasets}: {len(citing_works)} citing work(s) - {dataset.id}")
         
         for work in citing_works:
             if work.type == "dataset":
@@ -408,6 +442,8 @@ async def root():
 async def openalex_orcids():
     """Fetch a sample of authors with ORCIDs."""
     data = await get_sample_unfiltered(20, 20)
+    if has_api_error(data):
+        return data
     researchers_by_orcid = {}
     for result in data["results"]:
         for author in result["authorships"]:
@@ -443,6 +479,8 @@ async def openalex_orcids():
 async def openalex_unfiltered_rand_orcids():
     """Fetch a randomized sample of authors with ORCIDs."""
     data = await get_sample_unfiltered(20, 20)
+    if has_api_error(data):
+        return data
     researchers_by_orcid = {}
     for result in data["results"]:
         indexes_with_orcids = []
@@ -498,6 +536,8 @@ async def openalex_rand_ids(sample_size: int = 10, seed: int = 0):
 async def openalex_unfiltered_rand_ids():
     """Fetch a randomized sample of authors with OpenAlex IDs."""
     data = await get_sample_unfiltered(20, 20)
+    if has_api_error(data):
+        return data
     researchers_by_id = {}
     for result in data["results"]:
         num_authors = len(result["authorships"])
@@ -617,10 +657,13 @@ async def openalex_works_citing_dataset(work_id: str):
 async def get_random_s_index_data(sample_size: int = 10, seed: int = 0, csv: bool = False):
     """Fetch S-index data for a random sample of authors."""
     authors = await get_sample(sample_size, seed)
+    if has_api_error(authors):
+        return authors
     total_authors = len(authors)
     print(f"\n[Data Endpoint] Processing {total_authors} author(s) (seed={seed})")
     results = []
     start_time = time.time()
+    skipped = 0
 
     for i, author in enumerate(authors):
         openalex_id = author["openalex_id"]
@@ -631,40 +674,64 @@ async def get_random_s_index_data(sample_size: int = 10, seed: int = 0, csv: boo
         remaining = avg_time * (total_authors - i)
         eta_str = f"~{remaining:.0f}s remaining, avg {avg_time:.1f}s/author" if i > 0 else "estimating..."
         print(f"\n[{i+1}/{total_authors}] Author {openalex_id} - {name} ({eta_str})")
-        print(f"  Fetching datasets...")
-        datasets, domain_counts, pub_counts = await get_datasets_by_researcher_openalex(openalex_id)
-        s_index = await calculate_s_index(author["openalex_id"], datasets)
-        print(f"  S-Index calculated: {s_index}")
-        stats = await get_author_stats(author["openalex_id"])
-        print(f"  Fetched author stats (h-index: {stats['summary_stats']['h_index']})")
-        h_index = stats["summary_stats"]["h_index"]
-        cited_by_count = stats["cited_by_count"]
-        num_datasets = await get_author_num_datasets_openalex(openalex_id)
-        print(f"  Complete: {num_datasets} dataset(s) total")
 
-        results.append({
-            "openalex_id": openalex_id,
-            "orcid": orcid,
-            "name": name,
-            "s-index": s_index,
-            "h-index": h_index,
-            "cited_by_count": cited_by_count,
-            "num_datasets": num_datasets,
-            "life_sciences": domain_counts["Life Sciences"],
-            "social_sciences": domain_counts["Social Sciences"],
-            "physical_sciences": domain_counts["Physical Sciences"],
-            "health_sciences": domain_counts["Health Sciences"],
-            "no_domain": domain_counts["no_domain"],
-            "scientific_data_pubs": pub_counts[DataJournal.SCIENTIFIC_DATA_PUBS],
-            "essd_pubs": pub_counts[DataJournal.ESSD_PUBS],
-            "gigascience_pubs": pub_counts[DataJournal.GIGASCIENCE_PUBS],
-            "bds_pubs": pub_counts[DataJournal.BDS_PUBS]
-        })
+        try:
+            print(f"  Fetching datasets...")
+            datasets, domain_counts, pub_counts = await get_datasets_by_researcher_openalex(openalex_id)
+            s_index = await calculate_s_index(author["openalex_id"], datasets)
+            print(f"  S-Index calculated: {s_index}")
+            stats = await get_author_stats(author["openalex_id"])
+            print(f"  Fetched author stats (h-index: {stats['summary_stats']['h_index']})")
+            h_index = stats["summary_stats"]["h_index"]
+            cited_by_count = stats["cited_by_count"]
+            num_datasets = await get_author_num_datasets_openalex(openalex_id)
+            print(f"  Complete: {num_datasets} dataset(s) total")
+
+            results.append({
+                "openalex_id": openalex_id,
+                "orcid": orcid,
+                "name": name,
+                "s-index": s_index,
+                "h-index": h_index,
+                "cited_by_count": cited_by_count,
+                "num_datasets": num_datasets,
+                "life_sciences": domain_counts["Life Sciences"],
+                "social_sciences": domain_counts["Social Sciences"],
+                "physical_sciences": domain_counts["Physical Sciences"],
+                "health_sciences": domain_counts["Health Sciences"],
+                "no_domain": domain_counts["no_domain"],
+                "scientific_data_pubs": pub_counts[DataJournal.SCIENTIFIC_DATA_PUBS],
+                "essd_pubs": pub_counts[DataJournal.ESSD_PUBS],
+                "gigascience_pubs": pub_counts[DataJournal.GIGASCIENCE_PUBS],
+                "bds_pubs": pub_counts[DataJournal.BDS_PUBS]
+            })
+        except Exception as e:
+            skipped += 1
+            print(f"  [Error] Skipping author {openalex_id}: {e}")
+
+    # Print summary report
+    total_time = time.time() - start_time
+    print(f"\n{'='*50}")
+    print(f"[Summary Report]")
+    print(f"  Authors processed: {len(results)}/{total_authors}")
+    print(f"  Authors skipped:   {skipped}")
+    print(f"  Total time:        {total_time:.1f}s")
+    if results:
+        avg_time_per = total_time / len(results) if results else 0
+        avg_s = sum(r["s-index"] for r in results) / len(results)
+        avg_h = sum(r["h-index"] for r in results) / len(results)
+        avg_datasets = sum(r["num_datasets"] for r in results) / len(results)
+        print(f"  Avg time/author:   {avg_time_per:.2f}s")
+        print(f"  Avg S-index:       {avg_s:.2f}")
+        print(f"  Avg H-index:       {avg_h:.2f}")
+        print(f"  Avg datasets:      {avg_datasets:.1f}")
+    print(f"{'='*50}\n")
 
     if csv:
         return constructCSV(results)
 
     return {
         "count": len(results),
+        "skipped": skipped,
         "results": results
     }
