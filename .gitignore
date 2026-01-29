@@ -219,3 +219,6 @@ __marimo__/
 proposal/
 proposal/csv_extra_columns.md
 proposal/proposal_draft.md
+
+# Data output folder
+data/

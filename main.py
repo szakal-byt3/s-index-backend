@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from utils import remove_id_url_prefix as rm_id_prefix
 from classes import Work, Author
 from enums import DataJournal
+from csv_helpers import create_csv_path, init_csv, append_row
 from dotenv import load_dotenv
 import pandas as pd
 import httpx
@@ -16,7 +17,7 @@ load_dotenv()
 
 # Warn if API key is missing
 if not os.getenv("OPENALEX_API_KEY"):
-    print("WARNING: OPENALEX_API_KEY not set. You are limited to 100 API credits/day.")
+    print("WARNING: OPENALEX_API_KEY not set. You are limited to 100 API credits/day?")
     print("Get a free API key at: https://openalex.org/settings/api")
 
 # Constants
@@ -653,16 +654,22 @@ async def openalex_works_citing_dataset(work_id: str):
         "results": results
     }
 
+
 @app.get("/api/openalex/data")
 async def get_random_s_index_data(sample_size: int = 10, seed: int = 0, csv: bool = False):
-    """Fetch S-index data for a random sample of authors."""
+    """Fetch S-index data for a random sample of authors. Saves incrementally to CSV."""
     authors = await get_sample(sample_size, seed)
     if has_api_error(authors):
         return authors
     total_authors = len(authors)
+    
+    csv_path = create_csv_path(seed, sample_size)
+    init_csv(csv_path)
     print(f"\n[Data Endpoint] Processing {total_authors} author(s) (seed={seed})")
-    results = []
+    print(f"[Data Endpoint] Saving to: {csv_path}")
+    
     start_time = time.time()
+    processed_count = 0
     skipped = 0
 
     for i, author in enumerate(authors):
@@ -680,6 +687,10 @@ async def get_random_s_index_data(sample_size: int = 10, seed: int = 0, csv: boo
             datasets, domain_counts, pub_counts = await get_datasets_by_researcher_openalex(openalex_id)
             s_index = await calculate_s_index(author["openalex_id"], datasets)
             print(f"  S-Index calculated: {s_index}")
+            
+            # Clear datasets from memory after S-index calculation
+            del datasets
+            
             stats = await get_author_stats(author["openalex_id"])
             print(f"  Fetched author stats (h-index: {stats['summary_stats']['h_index']})")
             h_index = stats["summary_stats"]["h_index"]
@@ -687,7 +698,7 @@ async def get_random_s_index_data(sample_size: int = 10, seed: int = 0, csv: boo
             num_datasets = await get_author_num_datasets_openalex(openalex_id)
             print(f"  Complete: {num_datasets} dataset(s) total")
 
-            results.append({
+            row = {
                 "openalex_id": openalex_id,
                 "orcid": orcid,
                 "name": name,
@@ -704,34 +715,50 @@ async def get_random_s_index_data(sample_size: int = 10, seed: int = 0, csv: boo
                 "essd_pubs": pub_counts[DataJournal.ESSD_PUBS],
                 "gigascience_pubs": pub_counts[DataJournal.GIGASCIENCE_PUBS],
                 "bds_pubs": pub_counts[DataJournal.BDS_PUBS]
-            })
+            }
+            
+            # Save row to CSV immediately
+            append_row(csv_path, row)
+            print(f"  [Saved] Row written to {csv_path}")
+            processed_count += 1
+            
         except Exception as e:
             skipped += 1
             print(f"  [Error] Skipping author {openalex_id}: {e}")
 
-    # Print summary report
+    # Calculate summary stats
     total_time = time.time() - start_time
     print(f"\n{'='*50}")
     print(f"[Summary Report]")
-    print(f"  Authors processed: {len(results)}/{total_authors}")
+    print(f"  Authors processed: {processed_count}/{total_authors}")
     print(f"  Authors skipped:   {skipped}")
     print(f"  Total time:        {total_time:.1f}s")
-    if results:
-        avg_time_per = total_time / len(results) if results else 0
-        avg_s = sum(r["s-index"] for r in results) / len(results)
-        avg_h = sum(r["h-index"] for r in results) / len(results)
-        avg_datasets = sum(r["num_datasets"] for r in results) / len(results)
-        print(f"  Avg time/author:   {avg_time_per:.2f}s")
-        print(f"  Avg S-index:       {avg_s:.2f}")
-        print(f"  Avg H-index:       {avg_h:.2f}")
-        print(f"  Avg datasets:      {avg_datasets:.1f}")
+    
+    # Calculate more summary stats from the csv we just made
+    if processed_count > 0:
+        df = pd.read_csv(csv_path)
+        print(f"  Avg time/author:   {total_time / processed_count:.2f}s")
+        print(f"  Avg S-index:       {df['s-index'].mean():.2f} (median: {df['s-index'].median():.0f})")
+        print(f"  Avg H-index:       {df['h-index'].mean():.2f} (median: {df['h-index'].median():.0f})")
+        print(f"  Avg datasets:      {df['num_datasets'].mean():.1f} (median: {df['num_datasets'].median():.0f})")
     print(f"{'='*50}\n")
 
     if csv:
-        return constructCSV(results)
+        df = pd.read_csv(csv_path)
+        buf = io.StringIO()
+        df.to_csv(buf, index=False)
+        buf.seek(0)
+        return StreamingResponse(
+            buf,
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": f'attachment; filename="{os.path.basename(csv_path)}"'
+            }
+        )
 
     return {
-        "count": len(results),
+        "count": processed_count,
         "skipped": skipped,
-        "results": results
+        "csv_path": csv_path,
+        "message": "Results saved to CSV. Use csv=true parameter to download."
     }
