@@ -337,6 +337,7 @@ async def has_direct_publication(id: str) -> bool:
     data = res.json()
     if data["results"]:
         return True
+    return False
 
 
 async def calculate_s_index(id: str, datasets: list[Work], include_xpac: bool = False) -> int:
@@ -437,6 +438,8 @@ async def openalex_unfiltered_rand_orcids():
         for i in range(len(result["authorships"])):
             if result["authorships"][i]["author"]["orcid"] != None:
                 indexes_with_orcids.append(i)
+        if not indexes_with_orcids:
+            continue  # Skip datasets where no authors have ORCIDs
         rand_index = random.choice(indexes_with_orcids)
         author = result["authorships"][rand_index]
         orcid = rm_id_prefix(author["author"]["orcid"])
@@ -537,7 +540,7 @@ async def openalex_detailed_author_info(openalex_id: str):
 
 # Endpoint to fetch more information for a single author; uses ORCID instead of OpenAlex ID
 @app.get("/api/openalex/orcid/{orcid}")
-async def openalex_detailed_author_info(orcid: str):
+async def openalex_detailed_author_info_by_orcid(orcid: str):
     num_datasets = await get_author_num_datasets_openalex(orcid, use_orcid=True)
     data = await get_author_info_openalex(orcid, use_orcid=True)
     cited_by_count = data["cited_by_count"]
