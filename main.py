@@ -161,7 +161,7 @@ async def get_author_stats(id: str, include_xpac: bool = False, use_orcid: bool 
         xpac = "include_xpac=true&"
     if use_orcid == True:
         id = f"https://orcid.org/{id}"
-    url = f"https://api.openalex.org/authors/{id}&select=cited_by_count,summary_stats"
+    url = f"https://api.openalex.org/authors/{id}?select=cited_by_count,summary_stats"
     client = app.state.http
     res = await client.get(url)
     res.raise_for_status()
@@ -484,11 +484,11 @@ async def openalex_unfiltered_rand_ids():
     data = await get_sample_unfiltered(20, 20)
     researchers_by_id = {}
     for result in data["results"]:
+        num_authors = len(result["authorships"])
+        rand_index = random.randint(0, num_authors - 1)
         author = result["authorships"][rand_index]
         openalex_id = rm_id_prefix(author["author"]["id"])
         orcid = rm_id_prefix(author["author"]["orcid"])
-        num_authors = len(result["authorships"])
-        rand_index = random.randint(0, num_authors - 1)
         display_name = author["author"]["display_name"]
         raw_name = author["raw_author_name"]
         researchers_by_id[openalex_id] = {
@@ -627,10 +627,10 @@ async def get_random_s_index_data(sample_size: int = 10, seed: int = 0, csv: boo
             "physical_sciences": domain_counts["Physical Sciences"],
             "health_sciences": domain_counts["Health Sciences"],
             "no_domain": domain_counts["no_domain"],
-            "scientific_data_pubs": pub_counts[DataJournal.BDS_PUBS],
+            "scientific_data_pubs": pub_counts[DataJournal.SCIENTIFIC_DATA_PUBS],
             "essd_pubs": pub_counts[DataJournal.ESSD_PUBS],
             "gigascience_pubs": pub_counts[DataJournal.GIGASCIENCE_PUBS],
-            "bds_pubs": pub_counts[DataJournal.SCIENTIFIC_DATA_PUBS]
+            "bds_pubs": pub_counts[DataJournal.BDS_PUBS]
         })
 
     if csv:
