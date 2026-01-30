@@ -23,5 +23,5 @@ def init_csv(csv_path: str) -> None:
 
 def append_row(csv_path: str, row: dict) -> None:
     """Append a single row to an existing CSV file."""
-    df = pd.DataFrame([row])
+    df = pd.DataFrame([row], columns=CSV_COLUMNS)
     df.to_csv(csv_path, mode='a', header=False, index=False)

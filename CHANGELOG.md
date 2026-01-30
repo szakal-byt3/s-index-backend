@@ -2,7 +2,65 @@
 
 ## [Unreleased] - 2026-01-29
 
-### Bug Fixes
+### Bug Fixes (Code Review Round 2)
+
+#### `get_coauthor_ids()` exception on merged author IDs
+**File:** `main.py` (lines 365-385)
+
+**Problem:** OpenAlex can merge author IDs over time. If the queried ID differs from the ID in authorship records, the function raised an exception, crashing S-index calculation.
+
+**Fix:** Changed exception to a warning log. Also filters out `None` coauthor IDs.
+
+---
+
+#### `has_direct_publication()` missing error handling and hardcoded xpac
+**File:** `main.py` (lines 396-411)
+
+**Problem:** 
+1. Missing `raise_for_status()` - HTTP errors would cause `KeyError` on `data["results"]`
+2. Hardcoded `include_xpac=true` regardless of parameter passed to `calculate_s_index`
+
+**Fix:** Added `raise_for_status()` and `include_xpac` parameter with `xpac_param()` helper.
+
+---
+
+#### S-index "NA" string breaks summary statistics
+**File:** `main.py` (lines 722-724, 783-784)
+
+**Problem:** When S-index was set to `"NA"` (string) for authors with >1000 cited datasets, pandas `.mean()` would fail or give incorrect results on mixed types.
+
+**Fix:** Use `pd.NA` instead of string `"NA"`. Summary stats now use `pd.to_numeric(errors='coerce')`.
+
+---
+
+#### Stale `num_authors` in `/api/openalex/id/randomized-unfiltered`
+**File:** `main.py` (lines 582-596)
+
+**Problem:** `team_size` used the last loop iteration's `num_authors` value, not each researcher's actual team size.
+
+**Fix:** Store `team_size` in the dict per-researcher during the first loop.
+
+---
+
+#### Missing `raise_for_status()` in `get_sample()`
+**File:** `main.py` (line 121)
+
+**Problem:** HTTP errors in the main sampling loop would not raise an exception, potentially causing silent failures or confusing error messages.
+
+**Fix:** Added `raise_for_status()` for consistent error handling.
+
+---
+
+#### CSV column ordering fragility
+**File:** `csv_helpers.py` (line 26)
+
+**Problem:** `append_row()` relied on dict insertion order matching `CSV_COLUMNS`. If the row dict keys were reordered, CSV values would misalign with headers.
+
+**Fix:** Explicitly pass `columns=CSV_COLUMNS` to `pd.DataFrame()` to enforce column order.
+
+---
+
+### Bug Fixes (Previous)
 
 #### High Priority
 
