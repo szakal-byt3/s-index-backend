@@ -613,6 +613,7 @@ async def openalex_detailed_author_info(openalex_id: str):
     data = await get_author_info_openalex(openalex_id)
     cited_by_count = data["cited_by_count"]
     summary_stats = data["summary_stats"]
+    display_name = data["display_name"]
     longest_name = data["longest_name"]
     parsed_longest_name = data["parsed_longest_name"]
     orcid = rm_id_prefix(data["orcid"])
@@ -620,6 +621,7 @@ async def openalex_detailed_author_info(openalex_id: str):
     return {
         "openalex_id": openalex_id,
         "orcid": orcid,
+        "display_name": display_name,
         "longest_name": longest_name,
         "num_datasets": num_datasets,
         "cited_by_count": cited_by_count,
@@ -636,6 +638,7 @@ async def openalex_detailed_author_info_by_orcid(orcid: str):
     data = await get_author_info_openalex(orcid, use_orcid=True)
     cited_by_count = data["cited_by_count"]
     summary_stats = data["summary_stats"]
+    display_name = data["display_name"]
     longest_name = data["longest_name"]
     parsed_longest_name = data["parsed_longest_name"]
     orcid = rm_id_prefix(data["orcid"])
@@ -644,6 +647,7 @@ async def openalex_detailed_author_info_by_orcid(orcid: str):
     return {
         "openalex_id": openalex_id,
         "orcid": orcid,
+        "display_name": display_name,
         "longest_name": longest_name,
         "num_datasets": num_datasets,
         "cited_by_count": cited_by_count,
