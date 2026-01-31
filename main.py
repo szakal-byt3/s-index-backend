@@ -156,10 +156,12 @@ async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = Fa
             orcid = rm_id_prefix(author["author"]["orcid"])
             display_name = author["author"]["display_name"]
             raw_name = author["raw_author_name"]
+            team_size = len(result["authorships"])
             researchers_by_id[openalex_id] = {
                 "orcid": orcid,
                 "display_name": display_name,
-                "raw_name": raw_name
+                "raw_name": raw_name,
+                "team_size": team_size
             }
         
         cur_page += 1
@@ -172,7 +174,8 @@ async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = Fa
             "openalex_id": id,
             "orcid": author_info["orcid"],
             "raw_name": author_info["raw_name"], 
-            "display_name": author_info["display_name"]
+            "display_name": author_info["display_name"],
+            "team_size": author_info["team_size"]
         })
 
     return researchers
@@ -716,6 +719,7 @@ async def get_random_s_index_data(sample_size: int = 10, seed: int = 0, csv: boo
         openalex_id = author["openalex_id"]
         orcid = author["orcid"]
         name = author["display_name"]
+        team_size = author["team_size"]
         elapsed = time.time() - start_time
         avg_time = elapsed / i if i > 0 else 0
         remaining = avg_time * (total_authors - i)
@@ -752,6 +756,7 @@ async def get_random_s_index_data(sample_size: int = 10, seed: int = 0, csv: boo
                 "openalex_id": openalex_id,
                 "orcid": orcid,
                 "name": name,
+                "team_size": team_size,
                 "s-index": s_index,
                 "h-index": h_index,
                 "cited_by_count": cited_by_count,

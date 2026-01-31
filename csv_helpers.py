@@ -3,7 +3,7 @@ import pandas as pd
 from datetime import datetime
 
 CSV_COLUMNS = [
-    "openalex_id", "orcid", "name", "s-index", "h-index", "cited_by_count",
+    "openalex_id", "orcid", "name", "team_size", "s-index", "h-index", "cited_by_count",
     "num_datasets", "life_sciences", "social_sciences", "physical_sciences",
     "health_sciences", "no_domain", "scientific_data_pubs", "essd_pubs",
     "gigascience_pubs", "bds_pubs"
