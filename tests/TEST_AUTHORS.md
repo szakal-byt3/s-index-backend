@@ -1,7 +1,8 @@
 # Test Authors for S-Index Data Paper Verification
 
-This file contains **verified** test authors who have published in the data journals tracked by the S-index backend.
-All authors and publication counts were verified via OpenAlex API on Jan 29, 2026.
+This file contains test authors who have published in the data journals tracked by OpenAlex.
+All authors were chosen and their publication counts verified via OpenAlex API on Jan 29, 2026 by Claude Opus 4.5. We then manually went through each of the nine test authors and verified their publication counts in the four journals by hand.
+
 
 ## Journals Tracked
 1. **Scientific Data** (Nature) - OpenAlex ID: S2607323502
@@ -13,7 +14,7 @@ All authors and publication counts were verified via OpenAlex API on Jan 29, 202
 
 ## Verified Test Authors (9 Total)
 
-### 1. Pierre Friedlingstein ✓
+### 1. Pierre Friedlingstein ✓ [Manually checked]
 - **OpenAlex ID**: A5006387896
 - **ORCID**: 0000-0003-3309-4739
 - **Affiliation**: University of Exeter, UK
@@ -21,23 +22,24 @@ All authors and publication counts were verified via OpenAlex API on Jan 29, 202
 - **Sample Works**: "Global Carbon Budget 2020", "Global Carbon Budget 2019"
 - **Online Verification**: Confirmed via essd.copernicus.org
 
-### 2. Philippe Ciais ✓
+### 2. Philippe Ciais ✓ [Manually checked]
 - **OpenAlex ID**: A5070378593
 - **ORCID**: 0000-0001-8560-4943
 - **Affiliation**: LSCE/IPSL, CEA-CNRS-UVSQ, France
-- **Journal(s)**: ESSD (44 pubs), Scientific Data (20 pubs)
+- **Journal(s)**: ESSD (43 pubs), Scientific Data (19 pubs)
 - **Sample Works**: "Global Carbon Budget" series, "Gridded fossil CO2 emissions"
 - **Online Verification**: Confirmed via Global Carbon Budget publications
 
-### 3. Susanna-Assunta Sansone ✓
+### 3. Susanna-Assunta Sansone ✓ [Manually checked]
 - **OpenAlex ID**: A5008806860
 - **ORCID**: 0000-0001-5306-5690
 - **Affiliation**: University of Oxford
-- **Journal(s)**: Scientific Data (14 pubs), GigaScience (6 pubs)
+- **Journal(s)**: Scientific Data (12 articles), GigaScience (5 articles)
+- **Note**: Excludes 2 errata in Scientific Data and 1 editorial in GigaScience
 - **Sample Works**: "The FAIR Guiding Principles for scientific data management"
 - **Online Verification**: Confirmed at nature.com/articles/sdata201618
 
-### 4. Libby Hemphill ✓
+### 4. Libby Hemphill ✓ [Manually checked]
 - **OpenAlex ID**: A5077179813
 - **ORCID**: 0000-0002-3793-7281
 - **Affiliation**: University of Michigan, ICPSR
@@ -45,29 +47,29 @@ All authors and publication counts were verified via OpenAlex API on Jan 29, 202
 - **Sample Works**: "A dataset for measuring the impact of research data" (2024)
 - **Online Verification**: Confirmed at nature.com/articles/s41597-024-03303-2
 
-### 5. Huanming Yang ✓
+### 5. Huanming Yang ✓ [Manually checked]
 - **OpenAlex ID**: A5004969934
 - **ORCID**: 0000-0002-0858-3410
 - **Affiliation**: BGI Genomics
-- **Journal(s)**: GigaScience (46 pubs), Scientific Data (4 pubs)
+- **Journal(s)**: GigaScience (42 pubs), Scientific Data (4 pubs)
 - **Sample Works**: "SOAPdenovo2", "SOAPnuke"
 - **Online Verification**: Confirmed at gigascience.biomedcentral.com
 
-### 6. Björn Grüning ✓
+### 6. Björn Grüning ✓ [Manually checked]
 - **OpenAlex ID**: A5006559585
 - **ORCID**: 0000-0002-3079-6586
 - **Affiliation**: University of Freiburg, Germany
 - **Journal(s)**: GigaScience (16 pubs), Scientific Data (1 pub)
 - **Sample Works**: "NCBI BLAST+ integrated into Galaxy", "NanoGalaxy"
 
-### 7. Lyubomir Penev ✓
+### 7. Lyubomir Penev ✓ [Manually checked]
 - **OpenAlex ID**: A5036757765
 - **ORCID**: 0000-0002-2186-5033
 - **Affiliation**: Bulgarian Academy of Sciences, Pensoft Publishers
 - **Journal(s)**: Biodiversity Data Journal (11 pubs), GigaScience (2 pubs)
 - **Sample Works**: "Fauna Europaea", "Biodiversity inventories in high gear"
 
-### 8. Pavel Stoev ✓
+### 8. Павел Стоев ✓ 
 - **OpenAlex ID**: A5030314279
 - **ORCID**: 0000-0002-5702-5677
 - **Affiliation**: National Museum of Natural History Sofia, Pensoft
@@ -83,30 +85,6 @@ All authors and publication counts were verified via OpenAlex API on Jan 29, 202
 - **Purpose**: Validates that authors WITHOUT data journal publications return 0 counts
 - **Note**: Has 476 total works, but none in Scientific Data, ESSD, GigaScience, or BDJ
 
----
-
-## Journal Coverage Summary
-
-| Journal | Authors | Verified Pub Counts |
-|---------|---------|---------------------|
-| Scientific Data | Philippe Ciais (20), Susanna-Assunta Sansone (14), Huanming Yang (4), Libby Hemphill (2), others | 40+ |
-| ESSD | Philippe Ciais (44), Pierre Friedlingstein (19) | 63+ |
-| GigaScience | Huanming Yang (46), Björn Grüning (16), Susanna-Assunta Sansone (6), Lyubomir Penev (2), Pavel Stoev (1) | 71+ |
-| Biodiversity Data Journal | Lyubomir Penev (11), Pavel Stoev (6) | 17+ |
-
----
-
-## Multi-Journal Authors (Cross-Validation)
-
-| Author | Journals Published In |
-|--------|----------------------|
-| Philippe Ciais | Scientific Data + ESSD |
-| Susanna-Assunta Sansone | Scientific Data + GigaScience |
-| Huanming Yang | GigaScience + Scientific Data |
-| Lyubomir Penev | BDJ + GigaScience |
-| Pavel Stoev | BDJ + GigaScience |
-
----
 
 ## Known Issues Discovered
 

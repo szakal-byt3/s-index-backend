@@ -249,9 +249,10 @@ async def get_author_work_stats(id: str, include_xpac: bool = False) -> tuple[di
         elif display_name == "unknown":
             domain_counts["no_domain"] = count
 
-    # Get journal counts - query each data journal source directly
+    # Get journal counts - query each data journal source directly (articles only)
+    # Filter by type:article to exclude errata, editorials, preprints, reviews
     for journal in DataJournal:
-        journal_url = f"{OPENALEX_API_BASE}/works?{api_key()}{xpac}filter=author.id:{id},primary_location.source.id:{journal.value}&per-page=1"
+        journal_url = f"{OPENALEX_API_BASE}/works?{api_key()}{xpac}filter=author.id:{id},primary_location.source.id:{journal.value},type:article&per-page=1"
         res = await client.get(journal_url)
         res.raise_for_status()
         data = res.json()
