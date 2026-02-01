@@ -214,3 +214,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Proposal folder and other context for humans and AI
+proposal/
+proposal/csv_extra_columns.md
+proposal/proposal_draft.md
+
+# Data output folder
+data/
