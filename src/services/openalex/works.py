@@ -1,133 +1,136 @@
-async def get_datasets_by_researcher_openalex(id: str, include_xpac: bool = False, use_orcid: bool = False) -> tuple[list[Work], dict[str,int], dict[str,int]]:
-    xpac = ''
-    cursor = '*'
-    id_type = "id"
-    if include_xpac == True:
-        xpac = "include_xpac=true&"
-    if use_orcid == True:
-        id_type = "orcid"
+from src.core.enums import DataJournal
+from src.core.http import get_http_client
+from src.models.author import Author
+from src.models.work import Work
+from src.utils.ids import remove_id_url_prefix
 
-    domain_counts: dict[str, int] = {
-        "Life Sciences": 0,
-        "Social Sciences": 0,
-        "Physical Sciences": 0,
-        "Health Sciences": 0,
-        "no_domain": 0
+OPENALEX_BASE_URL = "https://api.openalex.org"
+DOMAIN_COUNT_KEYS = [
+    "Life Sciences",
+    "Social Sciences",
+    "Physical Sciences",
+    "Health Sciences",
+]
+
+
+def _include_xpac_param(include_xpac: bool) -> str:
+    return "include_xpac=true&" if include_xpac else ""
+
+
+def _empty_domain_counts() -> dict[str, int]:
+    return {**{domain: 0 for domain in DOMAIN_COUNT_KEYS}, "no_domain": 0}
+
+
+def _empty_data_journal_counts() -> dict[DataJournal, int]:
+    return {journal: 0 for journal in DataJournal}
+
+
+def _map_openalex_author(authorship: dict) -> Author:
+    author = authorship.get("author", {})
+    return Author(
+        openalex_id=remove_id_url_prefix(author.get("id")),
+        orcid=remove_id_url_prefix(author.get("orcid")),
+        names={"display_name": author.get("display_name")},
+    )
+
+
+def map_openalex_work(work: dict) -> Work:
+    return Work(
+        id=remove_id_url_prefix(work.get("id")),
+        doi=work.get("doi") or work.get("ids", {}).get("doi"),
+        title=work.get("title"),
+        type=work.get("type"),
+        authors=[_map_openalex_author(author) for author in work.get("authorships", [])],
+    )
+
+
+def work_to_response(work: Work) -> dict:
+    return {
+        "id": work.id,
+        "doi": work.doi,
+        "title": work.title,
+        "type": work.type,
+        "authors": work.authors,
     }
 
-    data_journal_counts: dict[str, int] = {
-        DataJournal.BDS_PUBS: 0,
-        DataJournal.ESSD_PUBS: 0,
-        DataJournal.GIGASCIENCE_PUBS: 0,
-        DataJournal.SCIENTIFIC_DATA_PUBS: 0
-    }
 
-    datasets = []
-    client = app.state.http
+def _update_domain_counts(work: dict, domain_counts: dict[str, int]) -> None:
+    domain = (
+        work.get("primary_topic")
+        and work["primary_topic"].get("domain")
+        and work["primary_topic"]["domain"].get("display_name")
+    )
+    if domain in domain_counts:
+        domain_counts[domain] += 1
+    else:
+        domain_counts["no_domain"] += 1
+
+
+def _update_data_journal_counts(work: dict, data_journal_counts: dict[DataJournal, int]) -> None:
+    publisher = work.get("primary_location") and work["primary_location"].get("id")
+    if publisher is None:
+        return
+
+    for journal in DataJournal:
+        if publisher == journal.value:
+            data_journal_counts[journal] += 1
+            break
+
+
+async def get_datasets_by_researcher_openalex(
+    id: str,
+    include_xpac: bool = False,
+    use_orcid: bool = False,
+) -> tuple[list[Work], dict[str, int], dict[DataJournal, int]]:
+    xpac = _include_xpac_param(include_xpac)
+    cursor = "*"
+    id_type = "orcid" if use_orcid else "id"
+    domain_counts = _empty_domain_counts()
+    data_journal_counts = _empty_data_journal_counts()
+    datasets: list[Work] = []
+    client = get_http_client()
+
     while True:
-        url = f"https://api.openalex.org/works?{xpac}filter=author.{id_type}:{id},type:dataset,cited_by_count:>0&per-page=200&cursor={cursor}"
+        url = (
+            f"{OPENALEX_BASE_URL}/works?{xpac}"
+            f"filter=author.{id_type}:{id},type:dataset,cited_by_count:>0"
+            f"&per-page=200&cursor={cursor}"
+        )
         res = await client.get(url)
-        print("GD: res 1")
         res.raise_for_status()
         data = res.json()
         cursor = data["meta"]["next_cursor"]
 
-        for dataset in data["results"]:
-            authors = []
-            ds_openalex_id = dataset["id"]
-            doi = dataset["ids"]["doi"]
-            title = dataset["title"]
+        for raw_dataset in data.get("results", []):
+            _update_domain_counts(raw_dataset, domain_counts)
+            _update_data_journal_counts(raw_dataset, data_journal_counts)
+            datasets.append(map_openalex_work(raw_dataset))
 
-            try:
-                domain = dataset["primary_topic"]["domain"]["display_name"]
-                if domain_counts.get(domain):
-                    domain_counts[domain] += 1
-                else:
-                    domain_counts["no_domain"] += 1
-            except KeyError:
-                domain_counts["no_domain"] += 1
-            except TypeError as e:
-                if "NoneType" in str(e):
-                    domain_counts["no_domain"] += 1
-
-            try:
-                publisher = dataset["primary_location"]["id"]
-                if data_journal_counts.get(publisher):
-                    data_journal_counts[publisher] += 1
-            except KeyError:
-                pass
-
-            # field = dataset["primary_topic"]["field"]["display_name"]
-            work_type = dataset["type"]
-            for author in dataset["authorships"]:
-                author_openalex_id = rm_id_prefix(author["author"]["id"])
-                author_orcid = rm_id_prefix(author["author"]["orcid"])
-                author_display_name = author["author"]["display_name"]
-                authors.append(Author(
-                    openalex_id=author_openalex_id,
-                    orcid=author_orcid,
-                    names={"display_name": author_display_name}
-                ))
-            datasets.append(Work(
-                id=ds_openalex_id,
-                doi=doi,
-                title=title,
-                type=work_type,
-                # field=field,
-                authors=authors
-            ))
-        if cursor == None or data["results"] == []:
+        if cursor is None or not data.get("results"):
             break
+
     return datasets, domain_counts, data_journal_counts
 
-    
 
 async def get_citing_works_openalex(work_id: str, include_xpac: bool = False) -> list[Work]:
-    xpac = ''
-    cursor = '*'
-    if include_xpac == True:
-        xpac = "include_xpac=true&"
-    
-    works = []
+    xpac = _include_xpac_param(include_xpac)
+    cursor = "*"
+    works: list[Work] = []
+    client = get_http_client()
 
-    client = app.state.http
     while True:
         url = (
-            f"https://api.openalex.org/works?{xpac}filter=cites:{work_id}&per-page=200"
+            f"{OPENALEX_BASE_URL}/works?{xpac}filter=cites:{work_id}&per-page=200"
             f"&select=id,doi,title,type,authorships,primary_topic&cursor={cursor}"
         )
         res = await client.get(url)
-        print("CW: res 1")
         res.raise_for_status()
         data = res.json()
         cursor = data["meta"]["next_cursor"]
 
-        for work in data["results"]:
-            authors = []
-            id = rm_id_prefix(work["id"])
-            doi = work["doi"]
-            work_type = work["type"]
-            # field = work["primary_topic"]["field"]["display_name"]
-            title = work["title"]
+        works.extend(map_openalex_work(raw_work) for raw_work in data.get("results", []))
 
-            for author in work["authorships"]:
-                author_openalex_id = rm_id_prefix(author["author"]["id"])
-                author_orcid = rm_id_prefix(author["author"]["orcid"])
-                author_display_name = author["author"]["display_name"]
-                authors.append(Author(
-                    openalex_id=author_openalex_id,
-                    orcid=author_orcid,
-                    names={"display_name": author_display_name}
-                ))
-
-            works.append(Work(
-                id=id,
-                doi=doi,
-                title=title,
-                type=work_type,
-                # field=field,
-                authors=authors
-            ))
-        if cursor == None or data["results"] == []:
+        if cursor is None or not data.get("results"):
             break
+
     return works

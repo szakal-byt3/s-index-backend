@@ -1,15 +1,15 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+
+from src.models.author import Author
+
 
 @dataclass
 class Work:
     id: str
-    doi: str
-    title: str
-    type: str
-    # field: str
-    authors: list
+    doi: str | None
+    title: str | None
+    type: str | None
+    authors: list[Author]
 
     def get_openalex_ids(self) -> set[str]:
-        return {
-            a.openalex_id for a in self.authors if getattr(a, "openalex_id", None)
-        }
+        return {author.openalex_id for author in self.authors if author.openalex_id}
