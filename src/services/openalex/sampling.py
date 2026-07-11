@@ -1,15 +1,10 @@
 import random
 
-from src.core.http import get_http_client
 from src.services.openalex.authors import check_for_openalex_id
+from src.services.openalex.client import openalex_get_json
 from src.utils.ids import remove_id_url_prefix
 
-OPENALEX_BASE_URL = "https://api.openalex.org"
 NULL_AUTHOR_ID = "A9999999999"
-
-
-def _include_xpac_param(include_xpac: bool) -> str:
-    return "include_xpac=true&" if include_xpac else ""
 
 
 def _basic_author_response(author: dict) -> dict:
@@ -22,15 +17,15 @@ def _basic_author_response(author: dict) -> dict:
 
 
 async def get_sample_unfiltered(sample: int, per_page: int, include_xpac: bool = False) -> dict:
-    xpac = _include_xpac_param(include_xpac)
-    url = (
-        f"{OPENALEX_BASE_URL}/works?{xpac}"
-        f"filter=type:types/dataset,authors_count:>0&sample={sample}&per-page={per_page}"
+    return await openalex_get_json(
+        "/works",
+        params={
+            "filter": "type:types/dataset,authors_count:>0",
+            "sample": sample,
+            "per_page": per_page,
+        },
+        include_xpac=include_xpac,
     )
-    client = get_http_client()
-    res = await client.get(url)
-    res.raise_for_status()
-    return res.json()
 
 
 async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = False) -> list[dict]:
@@ -40,22 +35,24 @@ async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = Fa
     if sample > max_sample:
         raise ValueError(f"Please keep target sample size <= {max_sample // sample_factor}")
 
-    xpac = _include_xpac_param(include_xpac)
     researchers_by_id: dict[str, dict] = {}
-    client = get_http_client()
     cur_page = 1
     per_page = 200
     last_page = -(-sample // per_page)
 
     while len(researchers_by_id) < target_sample_size:
-        url = (
-            f"{OPENALEX_BASE_URL}/works?{xpac}"
-            f"filter=type:types/dataset,authors_count:>0&sample={sample}&seed={seed}"
-            f"&per-page={per_page}&page={cur_page}&select=authorships"
+        data = await openalex_get_json(
+            "/works",
+            params={
+                "filter": "type:types/dataset,authors_count:>0",
+                "sample": sample,
+                "seed": seed,
+                "per_page": per_page,
+                "page": cur_page,
+                "select": "authorships",
+            },
+            include_xpac=include_xpac,
         )
-        res = await client.get(url)
-        res.raise_for_status()
-        data = res.json()
 
         for result in data.get("results", []):
             indexes_with_ids = []
