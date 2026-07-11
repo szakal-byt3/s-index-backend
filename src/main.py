@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from src.config.settings import settings
 from src.api.routes import health
 from src.api.routes.openalex import authors, sampling, s_index, works
 from src.core.http import set_http_client
@@ -22,22 +23,10 @@ from src.services.openalex.client import (
 
 
 logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    level=settings.log_level.upper(),
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 logger = logging.getLogger("s_index.api")
-
-
-def _allowed_origins() -> list[str]:
-    raw = os.getenv("FRONTEND_ORIGINS")
-    if raw:
-        return [origin.strip() for origin in raw.split(",") if origin.strip()]
-    return [
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:4173",
-        "http://127.0.0.1:4173",
-    ]
 
 
 @asynccontextmanager
@@ -46,8 +35,8 @@ async def lifespan(app: FastAPI):
     set_http_client(client)
     logger.info(
         "startup openalex_api_key_configured=%s openalex_mailto_configured=%s",
-        bool(os.getenv("OPENALEX_API_KEY")),
-        bool(os.getenv("OPENALEX_MAILTO") or os.getenv("OPENALEX_EMAIL")),
+        bool(settings.openalex_api_key),
+        bool(settings.openalex_mailto),
     )
     yield
     await client.aclose()
@@ -194,7 +183,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_allowed_origins(),
+    allow_origins=settings.allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
