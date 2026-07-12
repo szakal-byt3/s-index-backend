@@ -1,3 +1,5 @@
+import random
+
 from fastapi import APIRouter, HTTPException, Query
 
 from src.services.openalex.sampling import (
@@ -37,6 +39,18 @@ async def get_randomized_sample(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return _researcher_collection(researchers)
+
+
+@router.get("/authors/random")
+async def get_random_author():
+    try:
+        researchers = await get_sample(1, seed=random.randint(1, 2_147_483_647))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not researchers:
+        raise HTTPException(status_code=404, detail="No random author found")
+    return researchers[0]
 
 
 @router.get("/id/randomized-unfiltered")

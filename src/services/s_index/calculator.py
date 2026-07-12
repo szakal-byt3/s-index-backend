@@ -1,14 +1,18 @@
 from src.core.enums import DataJournal
 from src.models.work import Work
-from src.services.openalex.authors import get_author_num_datasets_openalex, get_author_stats
-from src.services.openalex.sampling import get_sample
-from src.services.openalex.works import get_citing_works_openalex, get_datasets_by_researcher_openalex
-from src.services.s_index.publication_filter import has_direct_publication, is_publication
 from src.services.openalex.authors import (
     get_author_num_datasets_openalex,
     get_author_stats,
     get_author_summary,
 )
+from src.services.openalex.sampling import get_sample
+from src.services.openalex.works import (
+    get_citing_works_openalex,
+    get_datasets_by_researcher_openalex,
+    raw_work_to_response,
+    work_to_response,
+)
+from src.services.s_index.publication_filter import has_direct_publication, is_publication
 
 
 def get_coauthor_ids(id: str, work: Work) -> list[str]:
@@ -28,6 +32,82 @@ def get_coauthor_ids(id: str, work: Work) -> list[str]:
     return coauthor_ids
 
 
+def get_dataset_author_ids(work: Work) -> set[str]:
+    return {author.openalex_id for author in work.authors if author.openalex_id}
+
+
+def _author_to_enabled_response(author, source_work: Work) -> dict:
+    return {
+        "openalex_id": author.openalex_id,
+        "orcid": author.orcid,
+        "display_name": author.names.get("display_name") or author.names.get("raw_author_name"),
+        "raw_author_name": author.names.get("raw_author_name"),
+        "source_works": [
+            {
+                "id": source_work.id,
+                "doi": source_work.doi,
+                "title": source_work.title,
+                "type": source_work.type,
+                "publication_year": source_work.publication_year,
+            }
+        ],
+    }
+
+
+def _merge_enabled_researcher(existing: dict, source_work: Work) -> None:
+    if not any(work["id"] == source_work.id for work in existing["source_works"]):
+        existing["source_works"].append(
+            {
+                "id": source_work.id,
+                "doi": source_work.doi,
+                "title": source_work.title,
+                "type": source_work.type,
+                "publication_year": source_work.publication_year,
+            }
+        )
+
+
+async def _qualifying_citing_works(dataset_id: str, include_xpac: bool = False) -> list[Work]:
+    qualifying: list[Work] = []
+    citing_works = await get_citing_works_openalex(dataset_id, include_xpac)
+
+    for work in citing_works:
+        if work.type == "dataset":
+            if await has_direct_publication(work.id):
+                qualifying.append(work)
+        elif is_publication(work.type):
+            qualifying.append(work)
+
+    return qualifying
+
+
+async def get_enabled_researchers_for_dataset(
+    dataset: Work,
+    *,
+    owner_openalex_id: str | None = None,
+    include_xpac: bool = False,
+) -> list[dict]:
+    excluded_author_ids = get_dataset_author_ids(dataset)
+    if owner_openalex_id:
+        excluded_author_ids.add(owner_openalex_id)
+
+    enabled_by_id: dict[str, dict] = {}
+    for work in await _qualifying_citing_works(dataset.id, include_xpac=include_xpac):
+        for author in work.authors:
+            if not author.openalex_id or author.openalex_id in excluded_author_ids:
+                continue
+
+            if author.openalex_id not in enabled_by_id:
+                enabled_by_id[author.openalex_id] = _author_to_enabled_response(author, work)
+            else:
+                _merge_enabled_researcher(enabled_by_id[author.openalex_id], work)
+
+    return sorted(
+        enabled_by_id.values(),
+        key=lambda researcher: (researcher.get("display_name") or "").lower(),
+    )
+
+
 async def calculate_s_index(id: str, datasets: list[Work], include_xpac: bool = False) -> int:
     if not datasets:
         return 0
@@ -35,23 +115,80 @@ async def calculate_s_index(id: str, datasets: list[Work], include_xpac: bool = 
     all_valid_users: set[str] = set()
 
     for dataset in datasets:
-        coauthors = set(get_coauthor_ids(id, dataset))
-        users: set[str] = set()
-
-        citing_works = await get_citing_works_openalex(dataset.id, include_xpac)
-
-        for work in citing_works:
-            if work.type == "dataset":
-                if await has_direct_publication(work.id):
-                    users.update(work.get_openalex_ids())
-            elif is_publication(work.type):
-                users.update(work.get_openalex_ids())
-
-        users.difference_update(coauthors)
-        all_valid_users.update(users)
+        enabled = await get_enabled_researchers_for_dataset(
+            dataset,
+            owner_openalex_id=id,
+            include_xpac=include_xpac,
+        )
+        all_valid_users.update(
+            researcher["openalex_id"] for researcher in enabled if researcher.get("openalex_id")
+        )
 
     all_valid_users.discard(id)
     return len(all_valid_users)
+
+
+async def calculate_s_index_breakdown(
+    id: str,
+    datasets: list[Work],
+    include_xpac: bool = False,
+) -> dict:
+    dataset_results = []
+    all_enabled_by_id: dict[str, dict] = {}
+
+    for dataset in datasets:
+        enabled = await get_enabled_researchers_for_dataset(
+            dataset,
+            owner_openalex_id=id,
+            include_xpac=include_xpac,
+        )
+        dataset_response = work_to_response(dataset)
+        dataset_response["s_index"] = len(enabled)
+        dataset_response["enabled_researchers"] = enabled
+        dataset_results.append(dataset_response)
+
+        for researcher in enabled:
+            researcher_id = researcher.get("openalex_id")
+            if not researcher_id:
+                continue
+            if researcher_id not in all_enabled_by_id:
+                all_enabled_by_id[researcher_id] = {
+                    **researcher,
+                    "datasets": [
+                        {
+                            "id": dataset.id,
+                            "title": dataset.title,
+                            "doi": dataset.doi,
+                        }
+                    ],
+                }
+            else:
+                existing = all_enabled_by_id[researcher_id]
+                if not any(d["id"] == dataset.id for d in existing["datasets"]):
+                    existing["datasets"].append(
+                        {"id": dataset.id, "title": dataset.title, "doi": dataset.doi}
+                    )
+                for source_work in researcher.get("source_works", []):
+                    if not any(w["id"] == source_work["id"] for w in existing["source_works"]):
+                        existing["source_works"].append(source_work)
+
+    enabled_researchers = sorted(
+        all_enabled_by_id.values(),
+        key=lambda researcher: (researcher.get("display_name") or "").lower(),
+    )
+    return {
+        "s_index": len(enabled_researchers),
+        "datasets": dataset_results,
+        "enabled_researchers": enabled_researchers,
+    }
+
+
+async def calculate_dataset_s_index_detail(dataset: Work, include_xpac: bool = False) -> dict:
+    enabled = await get_enabled_researchers_for_dataset(dataset, include_xpac=include_xpac)
+    dataset_response = work_to_response(dataset)
+    dataset_response["s_index"] = len(enabled)
+    dataset_response["enabled_researchers"] = enabled
+    return dataset_response
 
 
 async def calculate_s_index_for_sample(
@@ -112,7 +249,7 @@ async def calculate_s_index_for_author(
         use_orcid=use_orcid,
     )
 
-    s_index = await calculate_s_index(
+    breakdown = await calculate_s_index_breakdown(
         openalex_id,
         datasets,
         include_xpac=include_xpac,
@@ -127,9 +264,17 @@ async def calculate_s_index_for_author(
     return {
         "openalex_id": openalex_id,
         "orcid": author["orcid"],
-        "name": author["longest_name"],
-        "s-index": s_index,
+        "name": author["longest_name"] or author["display_name"],
+        "display_name": author["display_name"],
+        "institution": author.get("institution"),
+        "last_known_institutions": author.get("last_known_institutions", []),
+        "domain": author.get("domain"),
+        "field": author.get("field"),
+        "topics": author.get("topics", []),
+        "s-index": breakdown["s_index"],
+        "s_index": breakdown["s_index"],
         "h-index": stats.get("summary_stats", {}).get("h_index"),
+        "h_index": stats.get("summary_stats", {}).get("h_index"),
         "cited_by_count": stats.get("cited_by_count"),
         "num_datasets": author["num_datasets"],
         "life_sciences": domain_counts["Life Sciences"],
@@ -141,4 +286,6 @@ async def calculate_s_index_for_author(
         "essd_pubs": pub_counts[DataJournal.ESSD_PUBS],
         "gigascience_pubs": pub_counts[DataJournal.GIGASCIENCE_PUBS],
         "bds_pubs": pub_counts[DataJournal.BDS_PUBS],
+        "datasets": breakdown["datasets"],
+        "enabled_researchers": breakdown["enabled_researchers"],
     }

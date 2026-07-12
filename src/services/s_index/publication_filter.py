@@ -1,6 +1,5 @@
-from src.core.http import get_http_client
+from src.services.openalex.client import openalex_get_json
 
-OPENALEX_BASE_URL = "https://api.openalex.org"
 PUBLICATION_TYPES = [
     "article",
     "book-chapter",
@@ -19,11 +18,13 @@ def is_publication(work_type: str | None) -> bool:
 
 async def has_direct_publication(id: str) -> bool:
     pub_filter = "|".join(PUBLICATION_TYPES)
-    url = (
-        f"{OPENALEX_BASE_URL}/works?include_xpac=true&filter=cites:{id},"
-        f"type:{pub_filter}&per-page=1&select=id,doi,type"
+    data = await openalex_get_json(
+        "/works",
+        params={
+            "filter": f"cites:{id},type:{pub_filter}",
+            "per_page": 1,
+            "select": "id,doi,type",
+        },
+        include_xpac=True,
     )
-    client = get_http_client()
-    res = await client.get(url)
-    res.raise_for_status()
-    return bool(res.json().get("results"))
+    return bool(data.get("results"))
