@@ -4,7 +4,11 @@ from collections.abc import AsyncIterator
 from src.core.enums import DataJournal
 from src.models.author import Author
 from src.models.work import Work
-from src.services.openalex.authors import normalize_openalex_author_id, normalize_orcid
+from src.services.openalex.authors import (
+    _institution_response,
+    normalize_openalex_author_id,
+    normalize_orcid,
+)
 from src.services.openalex.client import openalex_get_json
 from src.utils.ids import remove_id_url_prefix
 
@@ -47,18 +51,6 @@ def _empty_domain_counts() -> dict[str, int]:
 
 def _empty_data_journal_counts() -> dict[DataJournal, int]:
     return {journal: 0 for journal in DataJournal}
-
-
-def _institution_response(institution: dict | None) -> dict | None:
-    if not institution:
-        return None
-    return {
-        "id": remove_id_url_prefix(institution.get("id")),
-        "display_name": institution.get("display_name"),
-        "ror": institution.get("ror"),
-        "country_code": institution.get("country_code"),
-        "type": institution.get("type"),
-    }
 
 
 def author_response_from_authorship(authorship: dict) -> dict:
@@ -244,28 +236,10 @@ async def get_datasets_by_researcher_openalex(
     return datasets, domain_counts, data_journal_counts
 
 
-async def get_raw_datasets_by_researcher_openalex(
-    id: str,
-    include_xpac: bool = False,
-    use_orcid: bool = False,
-) -> list[dict]:
-    datasets: list[dict] = []
-    async for results in _iter_work_pages(_researcher_datasets_filter(id, use_orcid), include_xpac):
-        datasets.extend(results)
-    return datasets
-
-
 async def get_citing_works_openalex(work_id: str, include_xpac: bool = False) -> list[Work]:
     works: list[Work] = []
     async for results in _iter_work_pages(f"cites:{work_id}", include_xpac):
         works.extend(map_openalex_work(raw_work) for raw_work in results)
-    return works
-
-
-async def get_raw_citing_works_openalex(work_id: str, include_xpac: bool = False) -> list[dict]:
-    works: list[dict] = []
-    async for results in _iter_work_pages(f"cites:{work_id}", include_xpac):
-        works.extend(results)
     return works
 
 
