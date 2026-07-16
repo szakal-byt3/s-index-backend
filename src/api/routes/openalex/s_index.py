@@ -11,7 +11,9 @@ router = APIRouter()
 
 @router.get("/data")
 async def get_s_index_data(
-    sample_size: int = Query(10, ge=1, le=5000),
+    # Kept small: each sampled author fans out into many OpenAlex requests, and
+    # this endpoint is publicly reachable.
+    sample_size: int = Query(10, ge=1, le=25),
     seed: int = 0,
     csv: bool = False,
 ):

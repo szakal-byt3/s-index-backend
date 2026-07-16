@@ -88,7 +88,7 @@ def _openalex_failure_hint(exc: OpenAlexError) -> str | None:
     if exc.upstream_status == 400:
         return "OpenAlex rejected the request parameters; this is usually a backend query/field issue."
     if exc.upstream_status == 429:
-        return "OpenAlex rate limited the request. Configure OPENALEX_API_KEY or retry later."
+        return "OpenAlex daily budget or burst limit hit; retry shortly."
     if exc.upstream_status and exc.upstream_status >= 500:
         return "OpenAlex returned a server-side error."
     return None

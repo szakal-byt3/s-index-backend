@@ -1,5 +1,8 @@
+import asyncio
+
 from src.core.enums import DataJournal
 from src.models.work import Work
+from src.services.openalex.client import OpenAlexError
 from src.services.openalex.authors import (
     get_author_num_datasets_openalex,
     get_author_stats,
@@ -13,6 +16,23 @@ from src.services.openalex.works import (
     work_to_response,
 )
 from src.services.s_index.publication_filter import has_direct_publication, is_publication
+
+CALCULATION_TIMEOUT_SECONDS = 120
+
+
+class CalculationTimeoutError(OpenAlexError):
+    """The full s-index fan-out took too long; surface a clean 504 instead of hanging."""
+
+    status_code = 504
+
+
+async def _with_calculation_timeout(coro, message: str):
+    # asyncio.wait_for rather than asyncio.timeout: the deployment target's
+    # Python version is unknown, and asyncio.timeout needs 3.11+.
+    try:
+        return await asyncio.wait_for(coro, timeout=CALCULATION_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError as exc:
+        raise CalculationTimeoutError(message) from exc
 
 
 def get_coauthor_ids(id: str, work: Work) -> list[str]:
@@ -184,6 +204,13 @@ async def calculate_s_index_breakdown(
 
 
 async def calculate_dataset_s_index_detail(dataset: Work, include_xpac: bool = False) -> dict:
+    return await _with_calculation_timeout(
+        _calculate_dataset_s_index_detail(dataset, include_xpac=include_xpac),
+        "This dataset's record is too large to compute right now.",
+    )
+
+
+async def _calculate_dataset_s_index_detail(dataset: Work, include_xpac: bool = False) -> dict:
     enabled = await get_enabled_researchers_for_dataset(dataset, include_xpac=include_xpac)
     dataset_response = work_to_response(dataset)
     dataset_response["s_index"] = len(enabled)
@@ -230,6 +257,18 @@ async def calculate_s_index_for_sample(
 
 
 async def calculate_s_index_for_author(
+    id: str,
+    *,
+    use_orcid: bool = False,
+    include_xpac: bool = False,
+) -> dict:
+    return await _with_calculation_timeout(
+        _calculate_s_index_for_author(id, use_orcid=use_orcid, include_xpac=include_xpac),
+        "This author's record is too large to compute right now.",
+    )
+
+
+async def _calculate_s_index_for_author(
     id: str,
     *,
     use_orcid: bool = False,

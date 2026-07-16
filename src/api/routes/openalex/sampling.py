@@ -30,7 +30,7 @@ async def get_randomized_unfiltered_orcids():
 
 @router.get("/id/randomized")
 async def get_randomized_sample(
-    sample_size: int = Query(10, ge=1, le=5000),
+    sample_size: int = Query(10, ge=1, le=25),
     seed: int = 0,
 ):
     try:

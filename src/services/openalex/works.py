@@ -1,9 +1,18 @@
+import logging
+from collections.abc import AsyncIterator
+
 from src.core.enums import DataJournal
 from src.models.author import Author
 from src.models.work import Work
 from src.services.openalex.authors import normalize_openalex_author_id, normalize_orcid
 from src.services.openalex.client import openalex_get_json
 from src.utils.ids import remove_id_url_prefix
+
+logger = logging.getLogger("s_index.openalex")
+
+# 50 pages of 200 works = 10,000 records, OpenAlex's basic paging ceiling.
+# Bounds the cost of pathological authors/datasets instead of walking forever.
+MAX_WORK_PAGES = 50
 
 DOMAIN_COUNT_KEYS = [
     "Life Sciences",
@@ -189,38 +198,48 @@ def _update_data_journal_counts(work: dict, data_journal_counts: dict[DataJourna
             break
 
 
-async def get_datasets_by_researcher_openalex(
-    id: str,
-    include_xpac: bool = False,
-    use_orcid: bool = False,
-) -> tuple[list[Work], dict[str, int], dict[DataJournal, int]]:
+async def _iter_work_pages(filter_: str, include_xpac: bool) -> AsyncIterator[list[dict]]:
+    """Yield /works result pages for a filter, bounded to MAX_WORK_PAGES."""
     cursor = "*"
-    normalized_id = normalize_orcid(id) if use_orcid else normalize_openalex_author_id(id)
-    id_filter = "authorships.author.orcid" if use_orcid else "authorships.author.id"
-    domain_counts = _empty_domain_counts()
-    data_journal_counts = _empty_data_journal_counts()
-    datasets: list[Work] = []
-
-    while True:
+    for _ in range(MAX_WORK_PAGES):
         data = await openalex_get_json(
             "/works",
             params={
-                "filter": f"{id_filter}:{normalized_id},type:dataset,cited_by_count:>0",
+                "filter": filter_,
                 "per_page": 200,
                 "cursor": cursor,
                 "select": WORK_SELECT,
             },
             include_xpac=include_xpac,
         )
+        results = data.get("results", [])
+        yield results
         cursor = data["meta"].get("next_cursor")
+        if cursor is None or not results:
+            return
+    logger.warning("openalex_pagination_truncated filter=%s max_pages=%d", filter_, MAX_WORK_PAGES)
 
-        for raw_dataset in data.get("results", []):
+
+def _researcher_datasets_filter(id: str, use_orcid: bool) -> str:
+    normalized_id = normalize_orcid(id) if use_orcid else normalize_openalex_author_id(id)
+    id_filter = "authorships.author.orcid" if use_orcid else "authorships.author.id"
+    return f"{id_filter}:{normalized_id},type:dataset,cited_by_count:>0"
+
+
+async def get_datasets_by_researcher_openalex(
+    id: str,
+    include_xpac: bool = False,
+    use_orcid: bool = False,
+) -> tuple[list[Work], dict[str, int], dict[DataJournal, int]]:
+    domain_counts = _empty_domain_counts()
+    data_journal_counts = _empty_data_journal_counts()
+    datasets: list[Work] = []
+
+    async for results in _iter_work_pages(_researcher_datasets_filter(id, use_orcid), include_xpac):
+        for raw_dataset in results:
             _update_domain_counts(raw_dataset, domain_counts)
             _update_data_journal_counts(raw_dataset, data_journal_counts)
             datasets.append(map_openalex_work(raw_dataset))
-
-        if cursor is None or not data.get("results"):
-            break
 
     return datasets, domain_counts, data_journal_counts
 
@@ -230,77 +249,23 @@ async def get_raw_datasets_by_researcher_openalex(
     include_xpac: bool = False,
     use_orcid: bool = False,
 ) -> list[dict]:
-    cursor = "*"
-    normalized_id = normalize_orcid(id) if use_orcid else normalize_openalex_author_id(id)
-    id_filter = "authorships.author.orcid" if use_orcid else "authorships.author.id"
     datasets: list[dict] = []
-
-    while True:
-        data = await openalex_get_json(
-            "/works",
-            params={
-                "filter": f"{id_filter}:{normalized_id},type:dataset,cited_by_count:>0",
-                "per_page": 200,
-                "cursor": cursor,
-                "select": WORK_SELECT,
-            },
-            include_xpac=include_xpac,
-        )
-        cursor = data["meta"].get("next_cursor")
-        datasets.extend(data.get("results", []))
-
-        if cursor is None or not data.get("results"):
-            break
-
+    async for results in _iter_work_pages(_researcher_datasets_filter(id, use_orcid), include_xpac):
+        datasets.extend(results)
     return datasets
 
 
 async def get_citing_works_openalex(work_id: str, include_xpac: bool = False) -> list[Work]:
-    cursor = "*"
     works: list[Work] = []
-
-    while True:
-        data = await openalex_get_json(
-            "/works",
-            params={
-                "filter": f"cites:{work_id}",
-                "per_page": 200,
-                "select": WORK_SELECT,
-                "cursor": cursor,
-            },
-            include_xpac=include_xpac,
-        )
-        cursor = data["meta"].get("next_cursor")
-
-        works.extend(map_openalex_work(raw_work) for raw_work in data.get("results", []))
-
-        if cursor is None or not data.get("results"):
-            break
-
+    async for results in _iter_work_pages(f"cites:{work_id}", include_xpac):
+        works.extend(map_openalex_work(raw_work) for raw_work in results)
     return works
 
 
 async def get_raw_citing_works_openalex(work_id: str, include_xpac: bool = False) -> list[dict]:
-    cursor = "*"
     works: list[dict] = []
-
-    while True:
-        data = await openalex_get_json(
-            "/works",
-            params={
-                "filter": f"cites:{work_id}",
-                "per_page": 200,
-                "select": WORK_SELECT,
-                "cursor": cursor,
-            },
-            include_xpac=include_xpac,
-        )
-        cursor = data["meta"].get("next_cursor")
-        works.extend(data.get("results", []))
-
-        if cursor is None or not data.get("results"):
-            break
-
+    async for results in _iter_work_pages(f"cites:{work_id}", include_xpac):
+        works.extend(results)
     return works
 
 
@@ -322,6 +287,7 @@ async def get_random_dataset_openalex(include_xpac: bool = False) -> dict | None
             "select": WORK_SELECT,
         },
         include_xpac=include_xpac,
+        cache=False,  # unseeded sample: caching would pin the "random" result
     )
     results = data.get("results", [])
     return raw_work_to_response(results[0]) if results else None
