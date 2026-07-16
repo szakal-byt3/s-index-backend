@@ -30,12 +30,7 @@ async def get_sample_unfiltered(sample: int, per_page: int, include_xpac: bool =
 
 
 async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = False) -> list[dict]:
-    max_sample = 10_000
-    sample_factor = 2
-    sample = target_sample_size * sample_factor
-    if sample > max_sample:
-        raise ValueError(f"Please keep target sample size <= {max_sample // sample_factor}")
-
+    sample = target_sample_size * 2
     researchers_by_id: dict[str, dict] = {}
     cur_page = 1
     per_page = 200
@@ -88,6 +83,10 @@ async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = Fa
     return list(researchers_by_id.values())
 
 
+# TODO(post-demo): the three helpers below are near-copies of the same
+# fetch -> pick author -> dedupe routine, serving legacy endpoints the frontend
+# no longer calls. Fold them into one parameterized function or retire the
+# endpoints (they're documented in the README, so removal is a breaking change).
 async def get_orcid_sample(sample: int = 20, per_page: int = 20) -> list[dict]:
     data = await get_sample_unfiltered(sample, per_page)
     researchers_by_orcid: dict[str, dict] = {}

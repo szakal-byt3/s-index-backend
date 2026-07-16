@@ -17,7 +17,12 @@ from src.services.openalex.works import (
 )
 from src.services.s_index.publication_filter import has_direct_publication, is_publication
 
-CALCULATION_TIMEOUT_SECONDS = 120
+# Just under nginx's default proxy_read_timeout (60s): prod fronts uvicorn with
+# an nginx config we cannot change, so the backend must answer first or users
+# get nginx's HTML 504 instead of this API's JSON error. Partial progress
+# survives a timeout because completed OpenAlex fetches stay cached, so a retry
+# resumes roughly where the last attempt stopped.
+CALCULATION_TIMEOUT_SECONDS = 55
 
 
 class CalculationTimeoutError(OpenAlexError):
@@ -56,35 +61,29 @@ def get_dataset_author_ids(work: Work) -> set[str]:
     return {author.openalex_id for author in work.authors if author.openalex_id}
 
 
+def _source_work_ref(source_work: Work) -> dict:
+    return {
+        "id": source_work.id,
+        "doi": source_work.doi,
+        "title": source_work.title,
+        "type": source_work.type,
+        "publication_year": source_work.publication_year,
+    }
+
+
 def _author_to_enabled_response(author, source_work: Work) -> dict:
     return {
         "openalex_id": author.openalex_id,
         "orcid": author.orcid,
         "display_name": author.names.get("display_name") or author.names.get("raw_author_name"),
         "raw_author_name": author.names.get("raw_author_name"),
-        "source_works": [
-            {
-                "id": source_work.id,
-                "doi": source_work.doi,
-                "title": source_work.title,
-                "type": source_work.type,
-                "publication_year": source_work.publication_year,
-            }
-        ],
+        "source_works": [_source_work_ref(source_work)],
     }
 
 
 def _merge_enabled_researcher(existing: dict, source_work: Work) -> None:
     if not any(work["id"] == source_work.id for work in existing["source_works"]):
-        existing["source_works"].append(
-            {
-                "id": source_work.id,
-                "doi": source_work.doi,
-                "title": source_work.title,
-                "type": source_work.type,
-                "publication_year": source_work.publication_year,
-            }
-        )
+        existing["source_works"].append(_source_work_ref(source_work))
 
 
 async def _qualifying_citing_works(dataset_id: str, include_xpac: bool = False) -> list[Work]:
@@ -128,6 +127,9 @@ async def get_enabled_researchers_for_dataset(
     )
 
 
+# TODO(post-demo): this duplicates calculate_s_index_breakdown's aggregation
+# (same per-dataset loop, same owner exclusion, same dedupe-by-id count). Fold
+# it into the breakdown so the leaderboard and author page can't drift apart.
 async def calculate_s_index(id: str, datasets: list[Work], include_xpac: bool = False) -> int:
     if not datasets:
         return 0
@@ -206,7 +208,7 @@ async def calculate_s_index_breakdown(
 async def calculate_dataset_s_index_detail(dataset: Work, include_xpac: bool = False) -> dict:
     return await _with_calculation_timeout(
         _calculate_dataset_s_index_detail(dataset, include_xpac=include_xpac),
-        "This dataset's record is too large to compute right now.",
+        "This dataset took too long to compute. Please try again — progress is saved between attempts.",
     )
 
 
@@ -221,6 +223,16 @@ async def _calculate_dataset_s_index_detail(dataset: Work, include_xpac: bool = 
 async def calculate_s_index_for_sample(
     sample_size: int = 10,
     seed: int = 0,
+) -> list[dict]:
+    return await _with_calculation_timeout(
+        _calculate_s_index_for_sample(sample_size, seed),
+        "This sample took too long to compute. Try again or use a smaller sample_size — progress is saved between attempts.",
+    )
+
+
+async def _calculate_s_index_for_sample(
+    sample_size: int,
+    seed: int,
 ) -> list[dict]:
     authors = await get_sample(sample_size, seed)
     results: list[dict] = []
@@ -264,7 +276,7 @@ async def calculate_s_index_for_author(
 ) -> dict:
     return await _with_calculation_timeout(
         _calculate_s_index_for_author(id, use_orcid=use_orcid, include_xpac=include_xpac),
-        "This author's record is too large to compute right now.",
+        "This author's record took too long to compute. Please try again — progress is saved between attempts.",
     )
 
 
@@ -294,12 +306,6 @@ async def _calculate_s_index_for_author(
         include_xpac=include_xpac,
     )
 
-    stats = await get_author_stats(
-        id,
-        include_xpac=include_xpac,
-        use_orcid=use_orcid,
-    )
-
     return {
         "openalex_id": openalex_id,
         "orcid": author["orcid"],
@@ -312,9 +318,11 @@ async def _calculate_s_index_for_author(
         "topics": author.get("topics", []),
         "s-index": breakdown["s_index"],
         "s_index": breakdown["s_index"],
-        "h-index": stats.get("summary_stats", {}).get("h_index"),
-        "h_index": stats.get("summary_stats", {}).get("h_index"),
-        "cited_by_count": stats.get("cited_by_count"),
+        # The author summary already carries stats (AUTHOR_SELECT includes
+        # summary_stats/cited_by_count), so no separate get_author_stats fetch.
+        "h-index": author["h_index"],
+        "h_index": author["h_index"],
+        "cited_by_count": author["cited_by_count"],
         "num_datasets": author["num_datasets"],
         "life_sciences": domain_counts["Life Sciences"],
         "social_sciences": domain_counts["Social Sciences"],

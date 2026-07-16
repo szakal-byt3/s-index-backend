@@ -112,7 +112,7 @@ class _ResponseCache:
     """TTL cache of raw OpenAlex response bodies, bounded by total size."""
 
     def __init__(self, max_bytes: int) -> None:
-        self._entries: OrderedDict[tuple, tuple[float, str]] = OrderedDict()
+        self._entries: OrderedDict[tuple, tuple[float, str, int]] = OrderedDict()
         self._max_bytes = max_bytes
         self._total_bytes = 0
 
@@ -120,7 +120,7 @@ class _ResponseCache:
         entry = self._entries.get(key)
         if entry is None:
             return None
-        expires_at, body = entry
+        expires_at, body, _size = entry
         if time.monotonic() >= expires_at:
             self._remove(key)
             return None
@@ -129,14 +129,15 @@ class _ResponseCache:
     def put(self, key: tuple, body: str, ttl_seconds: float) -> None:
         if key in self._entries:
             self._remove(key)
-        self._entries[key] = (time.monotonic() + ttl_seconds, body)
-        self._total_bytes += len(body)
+        size = len(body.encode("utf-8"))
+        self._entries[key] = (time.monotonic() + ttl_seconds, body, size)
+        self._total_bytes += size
         while self._total_bytes > self._max_bytes and self._entries:
             self._remove(next(iter(self._entries)))
 
     def _remove(self, key: tuple) -> None:
-        _expires_at, body = self._entries.pop(key)
-        self._total_bytes -= len(body)
+        _expires_at, _body, size = self._entries.pop(key)
+        self._total_bytes -= size
 
 
 _response_cache = _ResponseCache(CACHE_MAX_BYTES)
@@ -268,7 +269,9 @@ async def openalex_get_json(
             task = asyncio.ensure_future(_fetch_and_cache(key, path, params, include_xpac))
             _inflight[key] = task
             task.add_done_callback(lambda _task: _inflight.pop(key, None))
-        body = await task
+        # Shield: a timed-out/disconnected caller must not cancel the shared
+        # fetch out from under the other requests awaiting it.
+        body = await asyncio.shield(task)
     # Parse per caller so nobody mutates a shared cached object.
     return json.loads(body)
 
