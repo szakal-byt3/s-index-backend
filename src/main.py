@@ -1,8 +1,7 @@
-from contextlib import asynccontextmanager
 import logging
-import os
 import time
 import uuid
+from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Request
@@ -10,9 +9,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from src.config.settings import settings
 from src.api.routes import health
-from src.api.routes.openalex import authors, sampling, s_index, works
+from src.api.routes.openalex import authors, s_index, sampling, works
+from src.config.settings import settings
 from src.core.http import set_http_client
 from src.services.openalex.client import (
     OpenAlexError,
@@ -20,7 +19,6 @@ from src.services.openalex.client import (
     OpenAlexRateLimitError,
     OpenAlexUpstreamError,
 )
-
 
 logging.basicConfig(
     level=settings.log_level.upper(),
@@ -88,7 +86,7 @@ def _openalex_failure_hint(exc: OpenAlexError) -> str | None:
     if exc.upstream_status == 400:
         return "OpenAlex rejected the request parameters; this is usually a backend query/field issue."
     if exc.upstream_status == 429:
-        return "OpenAlex rate limited the request. Configure OPENALEX_API_KEY or retry later."
+        return "OpenAlex daily budget or burst limit hit; retry shortly."
     if exc.upstream_status and exc.upstream_status >= 500:
         return "OpenAlex returned a server-side error."
     return None
@@ -98,12 +96,18 @@ def _openalex_error_content(request: Request, exc: OpenAlexError) -> dict:
     request_id = getattr(request.state, "request_id", None)
     content = {
         "detail": exc.message,
-        "source": "openalex",
+        "source": exc.source,
         "upstream_status": exc.upstream_status,
         "endpoint": exc.endpoint,
         "request_id": request_id,
-        "failure_hint": _openalex_failure_hint(exc),
+        "failure_hint": exc.failure_hint or _openalex_failure_hint(exc),
     }
+    if exc.error_code:
+        content["code"] = exc.error_code
+    for field in ("total_count", "max_results"):
+        value = getattr(exc, field, None)
+        if value is not None:
+            content[field] = value
     if exc.upstream_body:
         # This is intentionally included in the API response so browser DevTools
         # can show the exact OpenAlex diagnostic without needing server access.
@@ -190,7 +194,10 @@ app.add_middleware(
 )
 
 app.include_router(health.router)
-app.include_router(authors.router, prefix="/api/openalex", tags=["OpenAlex Authors"])
 app.include_router(works.router, prefix="/api/openalex", tags=["OpenAlex Works"])
 app.include_router(sampling.router, prefix="/api/openalex", tags=["OpenAlex Sampling"])
 app.include_router(s_index.router, prefix="/api/openalex", tags=["OpenAlex S-Index"])
+# The authors router must stay last: its /id/{openalex_id:path} and
+# /orcid/{orcid:path} catch-alls match slashes, so any router registered after
+# it would have routes like /id/{id}/s-index swallowed by the author lookup.
+app.include_router(authors.router, prefix="/api/openalex", tags=["OpenAlex Authors"])

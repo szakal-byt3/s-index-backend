@@ -1,32 +1,60 @@
-# S-Index
+# S-Index backend
 
-Repo for the s-index API thingy. 
+FastAPI service for calculating S-index scores from OpenAlex data.
 
-## Set up
+## Local setup
 
-Clone the repo, then make a virtual environment for it where you please; perhaps in the project directory or the parent of it.
+Create and activate a virtual environment, then install the runtime dependencies:
 
 ```bash
-python3 -m venv path/to/venv
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
-Next, use `pip` to install the dependencies.
+The service works with local frontend defaults out of the box. To configure an
+OpenAlex API key, contact email, production CORS origins, or logging, copy the
+tracked example and edit it without committing secrets:
 
 ```bash
-python3 -m pip install -r requirements.txt
+cp .env.example .env
 ```
 
-Once installed, you can run the server. If not already there, `cd` into the project directory. Then run:
+Run the development server from the repository root:
+
 ```bash
-fastapi dev main.py
-``` 
+uvicorn src.main:app --reload
+```
 
-## Available Endpoints
+The API is available at `http://127.0.0.1:8000`, with interactive documentation
+at `http://127.0.0.1:8000/docs`.
 
-`/api/openalex/orcid` | Has ORCID, names, and OpenAlex ID (if available) -- no randomization
+## Primary endpoints
 
-`/api/openalex/orcid/randomized` | Has ORCID, names, and OpenAlex ID (if available) -- randomized with the constraint of authors with an ORCID
+- `GET /` — health check
+- `GET /api/openalex/authors/search?q={name}` — author search
+- `GET /api/openalex/authors/id/{openalex_id}/detail` — complete author calculation
+- `GET /api/openalex/authors/orcid/{orcid}/detail` — complete author calculation by ORCID
+- `GET /api/openalex/works/{work_id}/dataset-detail` — complete dataset calculation
+- `GET /api/openalex/works/{work_id}/cited-by` — bounded citation browser with
+  `total_count`, `returned_count`, and `truncated` metadata
+- `GET /api/openalex/authors/random` — random author
+- `GET /api/openalex/works/random-dataset` — random dataset
 
-`/api/openalex/id/randomized` | Has OpenAlex ID, names, ORCID (if available) -- randomized by choosing a random index
+See `/docs` for the full set of compatibility and data-export endpoints.
 
-`/api/openalex/id/{openalex_id}` | Fetches more info on a specific author when given their OpenAlex ID 
+## Result completeness
+
+Successful S-index responses are complete. OpenAlex basic pagination supports up
+to 10,000 works; records above that limit return a structured
+`result_set_too_large` error instead of a partial score. Browse-only citation
+responses may be partial and always state whether they were truncated.
+
+## Checks
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m compileall -q src
+python -m unittest discover -v
+ruff check src tests
+```

@@ -29,16 +29,14 @@ async def get_sample_unfiltered(sample: int, per_page: int, include_xpac: bool =
 
 
 async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = False) -> list[dict]:
-    max_sample = 10_000
-    sample_factor = 2
-    sample = target_sample_size * sample_factor
-    if sample > max_sample:
-        raise ValueError(f"Please keep target sample size <= {max_sample // sample_factor}")
-
+    sample = target_sample_size * 2
     researchers_by_id: dict[str, dict] = {}
     cur_page = 1
-    per_page = 200
+    per_page = 100
     last_page = -(-sample // per_page)
+    # Local generator: the same seed picks the same author per work, and
+    # concurrent requests don't perturb each other through the global RNG.
+    rng = random.Random(seed)
 
     while len(researchers_by_id) < target_sample_size:
         data = await openalex_get_json(
@@ -55,6 +53,8 @@ async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = Fa
         )
 
         for result in data.get("results", []):
+            if len(researchers_by_id) >= target_sample_size:
+                break
             indexes_with_ids = []
             for i, authorship in enumerate(result.get("authorships", [])):
                 cur_author_id = remove_id_url_prefix(authorship["author"].get("id"))
@@ -74,7 +74,7 @@ async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = Fa
             if not indexes_with_ids:
                 continue
 
-            author = result["authorships"][random.choice(indexes_with_ids)]
+            author = result["authorships"][rng.choice(indexes_with_ids)]
             author_response = _basic_author_response(author)
             openalex_id = author_response["openalex_id"]
             if openalex_id:
@@ -87,59 +87,74 @@ async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = Fa
     return list(researchers_by_id.values())
 
 
-async def get_orcid_sample(sample: int = 20, per_page: int = 20) -> list[dict]:
-    data = await get_sample_unfiltered(sample, per_page)
-    researchers_by_orcid: dict[str, dict] = {}
-
-    for result in data.get("results", []):
-        for author in result.get("authorships", []):
-            orcid = remove_id_url_prefix(author["author"].get("orcid"))
-            if orcid is not None:
-                researchers_by_orcid[orcid] = _basic_author_response(author)
-
-    return list(researchers_by_orcid.values())
-
-
-async def get_random_orcid_sample_unfiltered(sample: int = 20, per_page: int = 20) -> list[dict]:
-    data = await get_sample_unfiltered(sample, per_page)
-    researchers_by_orcid: dict[str, dict] = {}
-
-    for result in data.get("results", []):
-        indexes_with_orcids = [
-            i
-            for i, authorship in enumerate(result.get("authorships", []))
-            if authorship["author"].get("orcid") is not None
+def _eligible_authorships(authorships: list[dict], identifier: str) -> list[dict]:
+    if identifier == "orcid":
+        return [
+            authorship
+            for authorship in authorships
+            if (authorship.get("author") or {}).get("orcid") is not None
         ]
-        if not indexes_with_orcids:
-            continue
+    if identifier == "openalex_id":
+        return [
+            authorship
+            for authorship in authorships
+            if remove_id_url_prefix((authorship.get("author") or {}).get("id"))
+            not in (None, NULL_AUTHOR_ID)
+        ]
+    raise ValueError(f"Unsupported sample identifier: {identifier}")
 
-        author = result["authorships"][random.choice(indexes_with_orcids)]
-        orcid = remove_id_url_prefix(author["author"].get("orcid"))
-        if orcid:
-            researchers_by_orcid[orcid] = _basic_author_response(author)
 
-    return list(researchers_by_orcid.values())
-
-
-async def get_random_id_sample_unfiltered(sample: int = 20, per_page: int = 20) -> list[dict]:
+async def _collect_legacy_sample(
+    *,
+    identifier: str,
+    randomized: bool,
+    include_team_size: bool = False,
+    sample: int = 20,
+    per_page: int = 20,
+) -> list[dict]:
     data = await get_sample_unfiltered(sample, per_page)
-    researchers_by_id: dict[str, dict] = {}
+    researchers: dict[str, dict] = {}
 
     for result in data.get("results", []):
         authorships = result.get("authorships", [])
-        indexes_with_ids = [
-            i
-            for i, authorship in enumerate(authorships)
-            if remove_id_url_prefix(authorship["author"].get("id")) not in (None, NULL_AUTHOR_ID)
-        ]
-        if not indexes_with_ids:
-            continue
+        eligible = _eligible_authorships(authorships, identifier)
+        if randomized:
+            eligible = [random.choice(eligible)] if eligible else []
 
-        author = authorships[random.choice(indexes_with_ids)]
-        author_response = _basic_author_response(author)
-        author_response["team_size"] = len(authorships)
-        openalex_id = author_response["openalex_id"]
-        if openalex_id:
-            researchers_by_id[openalex_id] = author_response
+        for authorship in eligible:
+            response = _basic_author_response(authorship)
+            if include_team_size:
+                response["team_size"] = len(authorships)
+            key = response[identifier]
+            if key:
+                researchers[key] = response
 
-    return list(researchers_by_id.values())
+    return list(researchers.values())
+
+
+async def get_orcid_sample(sample: int = 20, per_page: int = 20) -> list[dict]:
+    return await _collect_legacy_sample(
+        identifier="orcid",
+        randomized=False,
+        sample=sample,
+        per_page=per_page,
+    )
+
+
+async def get_random_orcid_sample_unfiltered(sample: int = 20, per_page: int = 20) -> list[dict]:
+    return await _collect_legacy_sample(
+        identifier="orcid",
+        randomized=True,
+        sample=sample,
+        per_page=per_page,
+    )
+
+
+async def get_random_id_sample_unfiltered(sample: int = 20, per_page: int = 20) -> list[dict]:
+    return await _collect_legacy_sample(
+        identifier="openalex_id",
+        randomized=True,
+        include_team_size=True,
+        sample=sample,
+        per_page=per_page,
+    )
