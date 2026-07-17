@@ -33,7 +33,7 @@ class CalculationTimeoutError(OpenAlexError):
     status_code = 504
 
 
-async def _with_calculation_timeout(coro, message: str):
+async def with_calculation_timeout(coro, message: str):
     # asyncio.wait_for rather than asyncio.timeout: the deployment target's
     # Python version is unknown, and asyncio.timeout needs 3.11+.
     try:
@@ -251,7 +251,7 @@ async def calculate_s_index_breakdown(
 
 async def calculate_dataset_s_index_detail(dataset: Work, include_xpac: bool = False) -> dict:
     def start() -> Awaitable[dict]:
-        return _with_calculation_timeout(
+        return with_calculation_timeout(
             _calculate_dataset_s_index_detail(dataset, include_xpac=include_xpac),
             "This dataset took too long to compute. Please try again.",
         )
@@ -273,7 +273,7 @@ async def calculate_s_index_for_sample(
     sample_size: int = 10,
     seed: int = 0,
 ) -> list[dict]:
-    return await _with_calculation_timeout(
+    return await with_calculation_timeout(
         _calculate_s_index_for_sample(sample_size, seed),
         "This sample took too long to compute. Try again with a smaller sample_size.",
     )
@@ -326,7 +326,7 @@ async def calculate_s_index_for_author(
     normalized_id = normalize_orcid(id) if use_orcid else normalize_openalex_author_id(id)
     return await _coalesce_calculation(
         ("author", normalized_id, use_orcid, include_xpac),
-        lambda: _with_calculation_timeout(
+        lambda: with_calculation_timeout(
             _calculate_s_index_for_author(id, use_orcid=use_orcid, include_xpac=include_xpac),
             "This author's record took too long to compute. Please try again.",
         ),

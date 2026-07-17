@@ -21,8 +21,12 @@ RETRY_AFTER_CAP_SECONDS = 15
 # Callers gather page fetches and per-dataset fan-outs freely, so the client
 # enforces OpenAlex's ~10 req/s limit globally (measured: an unpaced burst
 # 429s even with only 8 concurrent). The pacer bounds the request rate when
-# responses are fast; the semaphore bounds in-flight requests when they're slow.
-MAX_CONCURRENT_REQUESTS = 8
+# responses are fast; the semaphore bounds in-flight bulk requests when they
+# are slow. Only bulk (fan-out) requests queue on the semaphore: interactive
+# requests like author search go straight to the pacer, so they wait behind
+# at most the handful of in-flight bulk requests (~1s) instead of an entire
+# fan-out's queue (~15-30s while someone's heavy author page computes).
+MAX_CONCURRENT_BULK_REQUESTS = 8
 REQUESTS_PER_SECOND = 8
 
 
@@ -53,7 +57,7 @@ def _get_request_semaphore() -> asyncio.Semaphore:
     # target's Python version is unknown.
     global _request_semaphore
     if _request_semaphore is None:
-        _request_semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
+        _request_semaphore = asyncio.Semaphore(MAX_CONCURRENT_BULK_REQUESTS)
     return _request_semaphore
 
 
@@ -163,6 +167,7 @@ async def openalex_get(
     *,
     params: dict[str, Any] | None = None,
     include_xpac: bool = False,
+    bulk: bool = False,
 ) -> httpx.Response:
     client = get_http_client()
     url = openalex_url(path)
@@ -171,7 +176,11 @@ async def openalex_get(
 
     for attempt in range(MAX_RETRIES + 1):
         try:
-            async with _get_request_semaphore():
+            if bulk:
+                async with _get_request_semaphore():
+                    await _get_request_pacer().wait_for_slot()
+                    response = await client.get(url, params=request_params)
+            else:
                 await _get_request_pacer().wait_for_slot()
                 response = await client.get(url, params=request_params)
         except httpx.TimeoutException as exc:
@@ -256,8 +265,9 @@ async def openalex_get_json(
     *,
     params: dict[str, Any] | None = None,
     include_xpac: bool = False,
+    bulk: bool = False,
 ) -> dict[str, Any]:
-    response = await openalex_get(path, params=params, include_xpac=include_xpac)
+    response = await openalex_get(path, params=params, include_xpac=include_xpac, bulk=bulk)
     return _response_json(response, path)
 
 

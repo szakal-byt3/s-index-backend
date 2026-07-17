@@ -30,6 +30,7 @@ async def _any_direct_publication(ids: list[str]) -> bool:
             "select": "id,doi,type",
         },
         include_xpac=True,
+        bulk=True,
     )
     return bool(data.get("results"))
 

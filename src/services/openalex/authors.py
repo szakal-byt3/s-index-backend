@@ -1,4 +1,8 @@
-from src.services.openalex.client import OpenAlexNotFoundError, openalex_get_json
+from src.services.openalex.client import (
+    OpenAlexNotFoundError,
+    OpenAlexUpstreamError,
+    openalex_get_json,
+)
 from src.utils.ids import remove_id_url_prefix
 
 # Keep this list intentionally conservative. OpenAlex rejects the whole request
@@ -130,7 +134,13 @@ async def get_author_num_datasets_openalex(
         },
         include_xpac=include_xpac,
     )
-    return data["meta"]["count"]
+    count = (data.get("meta") or {}).get("count")
+    if count is None:
+        raise OpenAlexUpstreamError(
+            "OpenAlex response is missing meta.count",
+            endpoint="/works",
+        )
+    return count
 
 
 async def get_author_info_openalex(

@@ -34,6 +34,9 @@ async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = Fa
     cur_page = 1
     per_page = 200
     last_page = -(-sample // per_page)
+    # Local generator: the same seed picks the same author per work, and
+    # concurrent requests don't perturb each other through the global RNG.
+    rng = random.Random(seed)
 
     while len(researchers_by_id) < target_sample_size:
         data = await openalex_get_json(
@@ -71,7 +74,7 @@ async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = Fa
             if not indexes_with_ids:
                 continue
 
-            author = result["authorships"][random.choice(indexes_with_ids)]
+            author = result["authorships"][rng.choice(indexes_with_ids)]
             author_response = _basic_author_response(author)
             openalex_id = author_response["openalex_id"]
             if openalex_id:
