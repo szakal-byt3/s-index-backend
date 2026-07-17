@@ -19,9 +19,7 @@ from src.services.s_index.publication_filter import has_direct_publication, is_p
 
 # Just under nginx's default proxy_read_timeout (60s): prod fronts uvicorn with
 # an nginx config we cannot change, so the backend must answer first or users
-# get nginx's HTML 504 instead of this API's JSON error. Partial progress
-# survives a timeout because completed OpenAlex fetches stay cached, so a retry
-# resumes roughly where the last attempt stopped.
+# get nginx's HTML 504 instead of this API's JSON error.
 CALCULATION_TIMEOUT_SECONDS = 55
 
 
@@ -208,7 +206,7 @@ async def calculate_s_index_breakdown(
 async def calculate_dataset_s_index_detail(dataset: Work, include_xpac: bool = False) -> dict:
     return await _with_calculation_timeout(
         _calculate_dataset_s_index_detail(dataset, include_xpac=include_xpac),
-        "This dataset took too long to compute. Please try again — progress is saved between attempts.",
+        "This dataset took too long to compute. Please try again.",
     )
 
 
@@ -226,7 +224,7 @@ async def calculate_s_index_for_sample(
 ) -> list[dict]:
     return await _with_calculation_timeout(
         _calculate_s_index_for_sample(sample_size, seed),
-        "This sample took too long to compute. Try again or use a smaller sample_size — progress is saved between attempts.",
+        "This sample took too long to compute. Try again with a smaller sample_size.",
     )
 
 
@@ -276,7 +274,7 @@ async def calculate_s_index_for_author(
 ) -> dict:
     return await _with_calculation_timeout(
         _calculate_s_index_for_author(id, use_orcid=use_orcid, include_xpac=include_xpac),
-        "This author's record took too long to compute. Please try again — progress is saved between attempts.",
+        "This author's record took too long to compute. Please try again.",
     )
 
 

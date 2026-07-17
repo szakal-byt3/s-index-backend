@@ -9,7 +9,6 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("openalex_mailto", "openalex_email"),
     )
-    openalex_cache_ttl_seconds: int = 86400
     allowed_origins: list[str]
     log_level: str = "INFO"
 

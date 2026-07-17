@@ -261,7 +261,6 @@ async def get_random_dataset_openalex(include_xpac: bool = False) -> dict | None
             "select": WORK_SELECT,
         },
         include_xpac=include_xpac,
-        cache=False,  # unseeded sample: caching would pin the "random" result
     )
     results = data.get("results", [])
     return raw_work_to_response(results[0]) if results else None

@@ -1,9 +1,7 @@
 import asyncio
-import json
 import logging
 import random
 import time
-from collections import OrderedDict
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -20,7 +18,6 @@ MAX_RETRIES = 2
 # A Retry-After beyond this points at OpenAlex's daily budget reset (midnight
 # UTC), so waiting would hang the request instead of recovering it.
 RETRY_AFTER_CAP_SECONDS = 15
-CACHE_MAX_BYTES = 100 * 1024 * 1024
 
 
 class OpenAlexError(Exception):
@@ -106,47 +103,6 @@ def _short_body(response: httpx.Response, limit: int = 800) -> str:
     except Exception:
         return "<unable to read response body>"
     return body[:limit]
-
-
-class _ResponseCache:
-    """TTL cache of raw OpenAlex response bodies, bounded by total size."""
-
-    def __init__(self, max_bytes: int) -> None:
-        self._entries: OrderedDict[tuple, tuple[float, str, int]] = OrderedDict()
-        self._max_bytes = max_bytes
-        self._total_bytes = 0
-
-    def get(self, key: tuple) -> str | None:
-        entry = self._entries.get(key)
-        if entry is None:
-            return None
-        expires_at, body, _size = entry
-        if time.monotonic() >= expires_at:
-            self._remove(key)
-            return None
-        return body
-
-    def put(self, key: tuple, body: str, ttl_seconds: float) -> None:
-        if key in self._entries:
-            self._remove(key)
-        size = len(body.encode("utf-8"))
-        self._entries[key] = (time.monotonic() + ttl_seconds, body, size)
-        self._total_bytes += size
-        while self._total_bytes > self._max_bytes and self._entries:
-            self._remove(next(iter(self._entries)))
-
-    def _remove(self, key: tuple) -> None:
-        _expires_at, _body, size = self._entries.pop(key)
-        self._total_bytes -= size
-
-
-_response_cache = _ResponseCache(CACHE_MAX_BYTES)
-_inflight: dict[tuple, asyncio.Task[str]] = {}
-
-
-def _cache_key(path: str, params: dict[str, Any] | None, include_xpac: bool) -> tuple:
-    items = tuple(sorted((key, str(value)) for key, value in (params or {}).items() if value is not None))
-    return (path, items, include_xpac)
 
 
 def _retry_delay(response: httpx.Response, attempt: int) -> float | None:
@@ -254,38 +210,9 @@ async def openalex_get_json(
     *,
     params: dict[str, Any] | None = None,
     include_xpac: bool = False,
-    cache: bool = True,
 ) -> dict[str, Any]:
-    if not cache:
-        response = await openalex_get(path, params=params, include_xpac=include_xpac)
-        return _response_json(response, path)
-
-    key = _cache_key(path, params, include_xpac)
-    body = _response_cache.get(key)
-    if body is None:
-        task = _inflight.get(key)
-        if task is None:
-            # Single-flight: concurrent identical requests share one fetch.
-            task = asyncio.ensure_future(_fetch_and_cache(key, path, params, include_xpac))
-            _inflight[key] = task
-            task.add_done_callback(lambda _task: _inflight.pop(key, None))
-        # Shield: a timed-out/disconnected caller must not cancel the shared
-        # fetch out from under the other requests awaiting it.
-        body = await asyncio.shield(task)
-    # Parse per caller so nobody mutates a shared cached object.
-    return json.loads(body)
-
-
-async def _fetch_and_cache(
-    key: tuple,
-    path: str,
-    params: dict[str, Any] | None,
-    include_xpac: bool,
-) -> str:
     response = await openalex_get(path, params=params, include_xpac=include_xpac)
-    _response_json(response, path)  # validate before caching
-    _response_cache.put(key, response.text, settings.openalex_cache_ttl_seconds)
-    return response.text
+    return _response_json(response, path)
 
 
 def _response_json(response: httpx.Response, path: str) -> dict[str, Any]:

@@ -25,7 +25,6 @@ async def get_sample_unfiltered(sample: int, per_page: int, include_xpac: bool =
             "per_page": per_page,
         },
         include_xpac=include_xpac,
-        cache=False,  # unseeded sample: caching would pin the "random" result
     )
 
 
