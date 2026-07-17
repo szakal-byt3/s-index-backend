@@ -1,5 +1,5 @@
+import asyncio
 import logging
-from collections.abc import AsyncIterator
 
 from src.core.enums import DataJournal
 from src.models.author import Author
@@ -17,6 +17,7 @@ logger = logging.getLogger("s_index.openalex")
 # 50 pages of 200 works = 10,000 records, OpenAlex's basic paging ceiling.
 # Bounds the cost of pathological authors/datasets instead of walking forever.
 MAX_WORK_PAGES = 50
+WORKS_PER_PAGE = 200
 
 DOMAIN_COUNT_KEYS = [
     "Life Sciences",
@@ -190,26 +191,42 @@ def _update_data_journal_counts(work: dict, data_journal_counts: dict[DataJourna
             break
 
 
-async def _iter_work_pages(filter_: str, include_xpac: bool) -> AsyncIterator[list[dict]]:
-    """Yield /works result pages for a filter, bounded to MAX_WORK_PAGES."""
-    cursor = "*"
-    for _ in range(MAX_WORK_PAGES):
-        data = await openalex_get_json(
-            "/works",
-            params={
-                "filter": filter_,
-                "per_page": 200,
-                "cursor": cursor,
-                "select": WORK_SELECT,
-            },
-            include_xpac=include_xpac,
+async def _fetch_work_results(filter_: str, include_xpac: bool) -> list[dict]:
+    """All /works results for a filter, bounded to MAX_WORK_PAGES.
+
+    Pages are numbered and fetched concurrently (the client caps global
+    concurrency): heavy authors/datasets need dozens of pages, and walking
+    them one cursor at a time is what used to blow the calculation timeout.
+    """
+
+    def page_params(page: int) -> dict:
+        return {
+            "filter": filter_,
+            "per_page": WORKS_PER_PAGE,
+            "page": page,
+            "select": WORK_SELECT,
+        }
+
+    first = await openalex_get_json("/works", params=page_params(1), include_xpac=include_xpac)
+    results = list(first.get("results", []))
+    count = first.get("meta", {}).get("count") or 0
+    if count > MAX_WORK_PAGES * WORKS_PER_PAGE:
+        logger.warning(
+            "openalex_pagination_truncated filter=%s max_pages=%d count=%d",
+            filter_,
+            MAX_WORK_PAGES,
+            count,
         )
-        results = data.get("results", [])
-        yield results
-        cursor = data["meta"].get("next_cursor")
-        if cursor is None or not results:
-            return
-    logger.warning("openalex_pagination_truncated filter=%s max_pages=%d", filter_, MAX_WORK_PAGES)
+    total_pages = min(-(-count // WORKS_PER_PAGE), MAX_WORK_PAGES)
+    remaining = await asyncio.gather(
+        *(
+            openalex_get_json("/works", params=page_params(page), include_xpac=include_xpac)
+            for page in range(2, total_pages + 1)
+        )
+    )
+    for data in remaining:
+        results.extend(data.get("results", []))
+    return results
 
 
 def _researcher_datasets_filter(id: str, use_orcid: bool) -> str:
@@ -227,20 +244,17 @@ async def get_datasets_by_researcher_openalex(
     data_journal_counts = _empty_data_journal_counts()
     datasets: list[Work] = []
 
-    async for results in _iter_work_pages(_researcher_datasets_filter(id, use_orcid), include_xpac):
-        for raw_dataset in results:
-            _update_domain_counts(raw_dataset, domain_counts)
-            _update_data_journal_counts(raw_dataset, data_journal_counts)
-            datasets.append(map_openalex_work(raw_dataset))
+    for raw_dataset in await _fetch_work_results(_researcher_datasets_filter(id, use_orcid), include_xpac):
+        _update_domain_counts(raw_dataset, domain_counts)
+        _update_data_journal_counts(raw_dataset, data_journal_counts)
+        datasets.append(map_openalex_work(raw_dataset))
 
     return datasets, domain_counts, data_journal_counts
 
 
 async def get_citing_works_openalex(work_id: str, include_xpac: bool = False) -> list[Work]:
-    works: list[Work] = []
-    async for results in _iter_work_pages(f"cites:{work_id}", include_xpac):
-        works.extend(map_openalex_work(raw_work) for raw_work in results)
-    return works
+    raw_works = await _fetch_work_results(f"cites:{work_id}", include_xpac)
+    return [map_openalex_work(raw_work) for raw_work in raw_works]
 
 
 async def get_work_detail_openalex(work_id: str, include_xpac: bool = False) -> dict:

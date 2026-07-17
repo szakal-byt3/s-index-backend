@@ -18,6 +18,50 @@ MAX_RETRIES = 2
 # A Retry-After beyond this points at OpenAlex's daily budget reset (midnight
 # UTC), so waiting would hang the request instead of recovering it.
 RETRY_AFTER_CAP_SECONDS = 15
+# Callers gather page fetches and per-dataset fan-outs freely, so the client
+# enforces OpenAlex's ~10 req/s limit globally (measured: an unpaced burst
+# 429s even with only 8 concurrent). The pacer bounds the request rate when
+# responses are fast; the semaphore bounds in-flight requests when they're slow.
+MAX_CONCURRENT_REQUESTS = 8
+REQUESTS_PER_SECOND = 8
+
+
+class _RequestPacer:
+    """Spaces request starts at least min_interval apart across all tasks."""
+
+    def __init__(self, min_interval: float) -> None:
+        self._min_interval = min_interval
+        self._lock = asyncio.Lock()
+        self._next_start = 0.0
+
+    async def wait_for_slot(self) -> None:
+        async with self._lock:
+            now = time.monotonic()
+            delay = self._next_start - now
+            self._next_start = max(now, self._next_start) + self._min_interval
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+
+_request_semaphore: asyncio.Semaphore | None = None
+_request_pacer: _RequestPacer | None = None
+
+
+def _get_request_semaphore() -> asyncio.Semaphore:
+    # Created lazily inside the running loop: before Python 3.10, asyncio
+    # primitives bound their event loop at construction, and the deployment
+    # target's Python version is unknown.
+    global _request_semaphore
+    if _request_semaphore is None:
+        _request_semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
+    return _request_semaphore
+
+
+def _get_request_pacer() -> _RequestPacer:
+    global _request_pacer
+    if _request_pacer is None:
+        _request_pacer = _RequestPacer(1.0 / REQUESTS_PER_SECOND)
+    return _request_pacer
 
 
 class OpenAlexError(Exception):
@@ -127,7 +171,9 @@ async def openalex_get(
 
     for attempt in range(MAX_RETRIES + 1):
         try:
-            response = await client.get(url, params=request_params)
+            async with _get_request_semaphore():
+                await _get_request_pacer().wait_for_slot()
+                response = await client.get(url, params=request_params)
         except httpx.TimeoutException as exc:
             logger.warning(
                 "openalex_timeout method=GET url=%s elapsed_ms=%.1f",

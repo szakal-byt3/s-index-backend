@@ -15,7 +15,7 @@ from src.services.openalex.works import (
     raw_work_to_response,
     work_to_response,
 )
-from src.services.s_index.publication_filter import has_direct_publication, is_publication
+from src.services.s_index.publication_filter import datasets_with_direct_publication, is_publication
 
 # Just under nginx's default proxy_read_timeout (60s): prod fronts uvicorn with
 # an nginx config we cannot change, so the backend must answer first or users
@@ -85,12 +85,16 @@ def _merge_enabled_researcher(existing: dict, source_work: Work) -> None:
 
 
 async def _qualifying_citing_works(dataset_id: str, include_xpac: bool = False) -> list[Work]:
-    qualifying: list[Work] = []
     citing_works = await get_citing_works_openalex(dataset_id, include_xpac)
 
+    # A citing dataset only qualifies if something published cites it.
+    dataset_ids = [work.id for work in citing_works if work.type == "dataset"]
+    qualified_dataset_ids = await datasets_with_direct_publication(dataset_ids)
+
+    qualifying: list[Work] = []
     for work in citing_works:
         if work.type == "dataset":
-            if await has_direct_publication(work.id):
+            if work.id in qualified_dataset_ids:
                 qualifying.append(work)
         elif is_publication(work.type):
             qualifying.append(work)
@@ -132,14 +136,19 @@ async def calculate_s_index(id: str, datasets: list[Work], include_xpac: bool = 
     if not datasets:
         return 0
 
-    all_valid_users: set[str] = set()
-
-    for dataset in datasets:
-        enabled = await get_enabled_researchers_for_dataset(
-            dataset,
-            owner_openalex_id=id,
-            include_xpac=include_xpac,
+    enabled_lists = await asyncio.gather(
+        *(
+            get_enabled_researchers_for_dataset(
+                dataset,
+                owner_openalex_id=id,
+                include_xpac=include_xpac,
+            )
+            for dataset in datasets
         )
+    )
+
+    all_valid_users: set[str] = set()
+    for enabled in enabled_lists:
         all_valid_users.update(
             researcher["openalex_id"] for researcher in enabled if researcher.get("openalex_id")
         )
@@ -156,12 +165,20 @@ async def calculate_s_index_breakdown(
     dataset_results = []
     all_enabled_by_id: dict[str, dict] = {}
 
-    for dataset in datasets:
-        enabled = await get_enabled_researchers_for_dataset(
-            dataset,
-            owner_openalex_id=id,
-            include_xpac=include_xpac,
+    # gather preserves input order, so aggregation below merges in the same
+    # dataset order as the old sequential loop and output stays identical.
+    enabled_lists = await asyncio.gather(
+        *(
+            get_enabled_researchers_for_dataset(
+                dataset,
+                owner_openalex_id=id,
+                include_xpac=include_xpac,
+            )
+            for dataset in datasets
         )
+    )
+
+    for dataset, enabled in zip(datasets, enabled_lists):
         dataset_response = work_to_response(dataset)
         dataset_response["s_index"] = len(enabled)
         dataset_response["enabled_researchers"] = enabled
