@@ -50,6 +50,8 @@ async def get_sample(target_sample_size: int, seed: int, include_xpac: bool = Fa
         )
 
         for result in data.get("results", []):
+            if len(researchers_by_id) >= target_sample_size:
+                break
             indexes_with_ids = []
             for i, authorship in enumerate(result.get("authorships", [])):
                 cur_author_id = remove_id_url_prefix(authorship["author"].get("id"))

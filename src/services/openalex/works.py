@@ -1,6 +1,6 @@
-import asyncio
 import logging
 
+from src.core.aio import gather_cancelling
 from src.core.enums import DataJournal
 from src.models.author import Author
 from src.models.work import Work
@@ -218,7 +218,7 @@ async def _fetch_work_results(filter_: str, include_xpac: bool) -> list[dict]:
             count,
         )
     total_pages = min(-(-count // WORKS_PER_PAGE), MAX_WORK_PAGES)
-    remaining = await asyncio.gather(
+    remaining = await gather_cancelling(
         *(
             openalex_get_json("/works", params=page_params(page), include_xpac=include_xpac)
             for page in range(2, total_pages + 1)

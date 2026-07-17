@@ -1,5 +1,7 @@
 import asyncio
+from typing import Awaitable, Callable
 
+from src.core.aio import gather_cancelling
 from src.core.enums import DataJournal
 from src.models.work import Work
 from src.services.openalex.client import OpenAlexError
@@ -7,6 +9,8 @@ from src.services.openalex.authors import (
     get_author_num_datasets_openalex,
     get_author_stats,
     get_author_summary,
+    normalize_openalex_author_id,
+    normalize_orcid,
 )
 from src.services.openalex.sampling import get_sample
 from src.services.openalex.works import (
@@ -36,6 +40,31 @@ async def _with_calculation_timeout(coro, message: str):
         return await asyncio.wait_for(coro, timeout=CALCULATION_TIMEOUT_SECONDS)
     except asyncio.TimeoutError as exc:
         raise CalculationTimeoutError(message) from exc
+
+
+_inflight_calculations: dict[tuple, asyncio.Task] = {}
+
+
+async def _coalesce_calculation(key: tuple, factory: Callable[[], Awaitable]) -> dict:
+    """Share one in-flight calculation among concurrent identical requests.
+
+    Starlette does not cancel a handler when its client disconnects, so an
+    impatient refresh of a slow author page would otherwise start a second
+    full OpenAlex fan-out while the abandoned one runs on. The calculation
+    runs as a detached task owning its own timeout, so no single requester's
+    disconnect or cancellation affects the other waiters.
+    """
+    task = _inflight_calculations.get(key)
+    if task is None or task.done():
+        task = asyncio.create_task(factory())
+        _inflight_calculations[key] = task
+
+        def _evict(finished: asyncio.Task, key: tuple = key) -> None:
+            if _inflight_calculations.get(key) is finished:
+                del _inflight_calculations[key]
+
+        task.add_done_callback(_evict)
+    return await asyncio.shield(task)
 
 
 def get_coauthor_ids(id: str, work: Work) -> list[str]:
@@ -136,7 +165,7 @@ async def calculate_s_index(id: str, datasets: list[Work], include_xpac: bool = 
     if not datasets:
         return 0
 
-    enabled_lists = await asyncio.gather(
+    enabled_lists = await gather_cancelling(
         *(
             get_enabled_researchers_for_dataset(
                 dataset,
@@ -167,7 +196,7 @@ async def calculate_s_index_breakdown(
 
     # gather preserves input order, so aggregation below merges in the same
     # dataset order as the old sequential loop and output stays identical.
-    enabled_lists = await asyncio.gather(
+    enabled_lists = await gather_cancelling(
         *(
             get_enabled_researchers_for_dataset(
                 dataset,
@@ -221,10 +250,15 @@ async def calculate_s_index_breakdown(
 
 
 async def calculate_dataset_s_index_detail(dataset: Work, include_xpac: bool = False) -> dict:
-    return await _with_calculation_timeout(
-        _calculate_dataset_s_index_detail(dataset, include_xpac=include_xpac),
-        "This dataset took too long to compute. Please try again.",
-    )
+    def start() -> Awaitable[dict]:
+        return _with_calculation_timeout(
+            _calculate_dataset_s_index_detail(dataset, include_xpac=include_xpac),
+            "This dataset took too long to compute. Please try again.",
+        )
+
+    if dataset.id is None:
+        return await start()
+    return await _coalesce_calculation(("dataset", dataset.id, include_xpac), start)
 
 
 async def _calculate_dataset_s_index_detail(dataset: Work, include_xpac: bool = False) -> dict:
@@ -289,9 +323,13 @@ async def calculate_s_index_for_author(
     use_orcid: bool = False,
     include_xpac: bool = False,
 ) -> dict:
-    return await _with_calculation_timeout(
-        _calculate_s_index_for_author(id, use_orcid=use_orcid, include_xpac=include_xpac),
-        "This author's record took too long to compute. Please try again.",
+    normalized_id = normalize_orcid(id) if use_orcid else normalize_openalex_author_id(id)
+    return await _coalesce_calculation(
+        ("author", normalized_id, use_orcid, include_xpac),
+        lambda: _with_calculation_timeout(
+            _calculate_s_index_for_author(id, use_orcid=use_orcid, include_xpac=include_xpac),
+            "This author's record took too long to compute. Please try again.",
+        ),
     )
 
 

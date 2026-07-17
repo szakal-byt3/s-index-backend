@@ -189,7 +189,10 @@ app.add_middleware(
 )
 
 app.include_router(health.router)
-app.include_router(authors.router, prefix="/api/openalex", tags=["OpenAlex Authors"])
 app.include_router(works.router, prefix="/api/openalex", tags=["OpenAlex Works"])
 app.include_router(sampling.router, prefix="/api/openalex", tags=["OpenAlex Sampling"])
 app.include_router(s_index.router, prefix="/api/openalex", tags=["OpenAlex S-Index"])
+# The authors router must stay last: its /id/{openalex_id:path} and
+# /orcid/{orcid:path} catch-alls match slashes, so any router registered after
+# it would have routes like /id/{id}/s-index swallowed by the author lookup.
+app.include_router(authors.router, prefix="/api/openalex", tags=["OpenAlex Authors"])

@@ -1,5 +1,4 @@
-import asyncio
-
+from src.core.aio import gather_cancelling
 from src.services.openalex.client import openalex_get_json
 
 PUBLICATION_TYPES = [
@@ -41,7 +40,7 @@ async def _positive_subset(ids: list[str]) -> set[str]:
     if len(ids) == 1:
         return {ids[0]}
     mid = len(ids) // 2
-    left, right = await asyncio.gather(
+    left, right = await gather_cancelling(
         _positive_subset(ids[:mid]),
         _positive_subset(ids[mid:]),
     )
@@ -65,5 +64,5 @@ async def datasets_with_direct_publication(ids: list[str]) -> set[str]:
         unique_ids[start : start + PUB_CHECK_BATCH_SIZE]
         for start in range(0, len(unique_ids), PUB_CHECK_BATCH_SIZE)
     ]
-    results = await asyncio.gather(*(_positive_subset(batch) for batch in batches))
+    results = await gather_cancelling(*(_positive_subset(batch) for batch in batches))
     return set().union(*results)
