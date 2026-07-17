@@ -72,6 +72,9 @@ class OpenAlexError(Exception):
     """Base class for errors returned by, or while connecting to, OpenAlex."""
 
     status_code = 502
+    source = "openalex"
+    error_code: str | None = None
+    failure_hint: str | None = None
 
     def __init__(
         self,

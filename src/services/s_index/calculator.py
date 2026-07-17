@@ -1,10 +1,10 @@
 import asyncio
+import logging
 from typing import Awaitable, Callable
 
 from src.core.aio import gather_cancelling
 from src.core.enums import DataJournal
 from src.models.work import Work
-from src.services.openalex.client import OpenAlexError
 from src.services.openalex.authors import (
     get_author_num_datasets_openalex,
     get_author_stats,
@@ -12,25 +12,31 @@ from src.services.openalex.authors import (
     normalize_openalex_author_id,
     normalize_orcid,
 )
+from src.services.openalex.client import OpenAlexError
 from src.services.openalex.sampling import get_sample
 from src.services.openalex.works import (
     get_citing_works_openalex,
     get_datasets_by_researcher_openalex,
-    raw_work_to_response,
     work_to_response,
 )
-from src.services.s_index.publication_filter import datasets_with_direct_publication, is_publication
+from src.services.s_index.publication_filter import (
+    datasets_with_direct_publication,
+    is_publication,
+)
 
 # Just under nginx's default proxy_read_timeout (60s): prod fronts uvicorn with
 # an nginx config we cannot change, so the backend must answer first or users
 # get nginx's HTML 504 instead of this API's JSON error.
 CALCULATION_TIMEOUT_SECONDS = 55
+logger = logging.getLogger("s_index.calculator")
 
 
 class CalculationTimeoutError(OpenAlexError):
     """The full s-index fan-out took too long; surface a clean 504 instead of hanging."""
 
     status_code = 504
+    source = "s-index-api"
+    error_code = "calculation_timeout"
 
 
 async def with_calculation_timeout(coro, message: str):
@@ -43,6 +49,7 @@ async def with_calculation_timeout(coro, message: str):
 
 
 _inflight_calculations: dict[tuple, asyncio.Task] = {}
+_inflight_waiters: dict[asyncio.Task, int] = {}
 
 
 async def _coalesce_calculation(key: tuple, factory: Callable[[], Awaitable]) -> dict:
@@ -58,30 +65,36 @@ async def _coalesce_calculation(key: tuple, factory: Callable[[], Awaitable]) ->
     if task is None or task.done():
         task = asyncio.create_task(factory())
         _inflight_calculations[key] = task
+        _inflight_waiters[task] = 0
 
         def _evict(finished: asyncio.Task, key: tuple = key) -> None:
             if _inflight_calculations.get(key) is finished:
                 del _inflight_calculations[key]
+            waiter_count = _inflight_waiters.pop(finished, 0)
+            if finished.cancelled():
+                return
+            error = finished.exception()
+            if error is not None and waiter_count == 0:
+                logger.error(
+                    "detached_calculation_failed key=%r",
+                    key,
+                    exc_info=(type(error), error, error.__traceback__),
+                )
 
         task.add_done_callback(_evict)
-    return await asyncio.shield(task)
-
-
-def get_coauthor_ids(id: str, work: Work) -> list[str]:
-    coauthor_ids: list[str] = []
-    selected_author_found = False
-
-    for author in work.authors:
-        if author.openalex_id != id:
-            if author.openalex_id is not None:
-                coauthor_ids.append(author.openalex_id)
+    _inflight_waiters[task] = _inflight_waiters.get(task, 0) + 1
+    try:
+        # asyncio.wait does not propagate cancellation to the supplied task.
+        # This preserves the calculation without asyncio.shield's Python 3.14
+        # "exception in shielded future" warning when the last waiter leaves.
+        await asyncio.wait((task,))
+        return task.result()
+    finally:
+        remaining_waiters = _inflight_waiters.get(task, 1) - 1
+        if remaining_waiters > 0:
+            _inflight_waiters[task] = remaining_waiters
         else:
-            selected_author_found = True
-
-    if not selected_author_found:
-        raise ValueError("Main author not found in work")
-
-    return coauthor_ids
+            _inflight_waiters.pop(task, None)
 
 
 def get_dataset_author_ids(work: Work) -> set[str]:
@@ -158,14 +171,12 @@ async def get_enabled_researchers_for_dataset(
     )
 
 
-# TODO(post-demo): this duplicates calculate_s_index_breakdown's aggregation
-# (same per-dataset loop, same owner exclusion, same dedupe-by-id count). Fold
-# it into the breakdown so the leaderboard and author page can't drift apart.
-async def calculate_s_index(id: str, datasets: list[Work], include_xpac: bool = False) -> int:
-    if not datasets:
-        return 0
-
-    enabled_lists = await gather_cancelling(
+async def _enabled_lists_for_datasets(
+    id: str,
+    datasets: list[Work],
+    include_xpac: bool,
+) -> list[list[dict]]:
+    return await gather_cancelling(
         *(
             get_enabled_researchers_for_dataset(
                 dataset,
@@ -176,11 +187,15 @@ async def calculate_s_index(id: str, datasets: list[Work], include_xpac: bool = 
         )
     )
 
-    all_valid_users: set[str] = set()
-    for enabled in enabled_lists:
-        all_valid_users.update(
-            researcher["openalex_id"] for researcher in enabled if researcher.get("openalex_id")
-        )
+
+async def calculate_s_index(id: str, datasets: list[Work], include_xpac: bool = False) -> int:
+    enabled_lists = await _enabled_lists_for_datasets(id, datasets, include_xpac)
+    all_valid_users = {
+        researcher["openalex_id"]
+        for enabled in enabled_lists
+        for researcher in enabled
+        if researcher.get("openalex_id")
+    }
 
     all_valid_users.discard(id)
     return len(all_valid_users)
@@ -196,16 +211,7 @@ async def calculate_s_index_breakdown(
 
     # gather preserves input order, so aggregation below merges in the same
     # dataset order as the old sequential loop and output stays identical.
-    enabled_lists = await gather_cancelling(
-        *(
-            get_enabled_researchers_for_dataset(
-                dataset,
-                owner_openalex_id=id,
-                include_xpac=include_xpac,
-            )
-            for dataset in datasets
-        )
-    )
+    enabled_lists = await _enabled_lists_for_datasets(id, datasets, include_xpac)
 
     for dataset, enabled in zip(datasets, enabled_lists):
         dataset_response = work_to_response(dataset)

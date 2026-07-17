@@ -9,7 +9,12 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("openalex_mailto", "openalex_email"),
     )
-    allowed_origins: list[str]
+    allowed_origins: list[str] = Field(
+        default_factory=lambda: [
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ]
+    )
     log_level: str = "INFO"
 
     model_config = SettingsConfigDict(

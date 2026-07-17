@@ -1,4 +1,5 @@
 import logging
+from dataclasses import dataclass
 
 from src.core.aio import gather_cancelling
 from src.core.enums import DataJournal
@@ -9,15 +10,20 @@ from src.services.openalex.authors import (
     normalize_openalex_author_id,
     normalize_orcid,
 )
-from src.services.openalex.client import openalex_get_json
+from src.services.openalex.client import (
+    OpenAlexError,
+    OpenAlexUpstreamError,
+    openalex_get_json,
+)
 from src.utils.ids import remove_id_url_prefix
 
 logger = logging.getLogger("s_index.openalex")
 
-# 50 pages of 200 works = 10,000 records, OpenAlex's basic paging ceiling.
-# Bounds the cost of pathological authors/datasets instead of walking forever.
-MAX_WORK_PAGES = 50
-WORKS_PER_PAGE = 200
+# OpenAlex supports at most 100 records per page and 10,000 records through
+# basic page-based pagination. Deeper result sets require sequential cursors,
+# which cannot reliably finish inside this API's 55-second request deadline.
+MAX_WORK_PAGES = 100
+WORKS_PER_PAGE = 100
 
 DOMAIN_COUNT_KEYS = [
     "Life Sciences",
@@ -44,6 +50,33 @@ WORK_SELECT = ",".join(
         "ids",
     ]
 )
+
+
+@dataclass(frozen=True)
+class CitingWorksPage:
+    works: list[Work]
+    total_count: int
+    truncated: bool
+
+
+class WorkResultSetTooLargeError(OpenAlexError):
+    """A complete result cannot be calculated within the live API's paging bound."""
+
+    status_code = 422
+    source = "s-index-api"
+    error_code = "result_set_too_large"
+    failure_hint = (
+        "This record needs an offline or background calculation; the API did not return a partial score."
+    )
+
+    def __init__(self, total_count: int, max_results: int) -> None:
+        super().__init__(
+            f"The OpenAlex query matched {total_count:,} works; live calculations support at most "
+            f"{max_results:,}.",
+            endpoint="/works",
+        )
+        self.total_count = total_count
+        self.max_results = max_results
 
 
 def _empty_domain_counts() -> dict[str, int]:
@@ -195,12 +228,16 @@ async def _fetch_work_results(
     filter_: str,
     include_xpac: bool,
     max_pages: int = MAX_WORK_PAGES,
-) -> list[dict]:
-    """All /works results for a filter, bounded to max_pages.
+    *,
+    allow_truncated: bool = False,
+) -> tuple[list[dict], int, bool]:
+    """Fetch /works results without silently weakening calculation accuracy.
 
     Pages are numbered and fetched concurrently (the client caps global
     concurrency): heavy authors/datasets need dozens of pages, and walking
     them one cursor at a time is what used to blow the calculation timeout.
+    Exact callers raise when the basic-paging ceiling is exceeded; browse-only
+    callers may opt into an explicitly labelled partial result.
     """
 
     def page_params(page: int) -> dict:
@@ -213,15 +250,28 @@ async def _fetch_work_results(
 
     first = await openalex_get_json("/works", params=page_params(1), include_xpac=include_xpac, bulk=True)
     results = list(first.get("results", []))
-    count = first.get("meta", {}).get("count") or 0
-    if count > max_pages * WORKS_PER_PAGE:
+    count = (first.get("meta") or {}).get("count")
+    if count is None:
+        raise OpenAlexUpstreamError(
+            "OpenAlex response is missing meta.count",
+            endpoint="/works",
+        )
+
+    max_results = max_pages * WORKS_PER_PAGE
+    truncated = count > max_results
+    if truncated:
         logger.warning(
-            "openalex_pagination_truncated filter=%s max_pages=%d count=%d",
+            "openalex_pagination_limit filter=%s max_pages=%d count=%d allow_truncated=%s",
             filter_,
             max_pages,
             count,
+            allow_truncated,
         )
-    total_pages = min(-(-count // WORKS_PER_PAGE), max_pages)
+        if not allow_truncated:
+            raise WorkResultSetTooLargeError(count, max_results)
+
+    returned_count = min(count, max_results)
+    total_pages = min(-(-returned_count // WORKS_PER_PAGE), max_pages)
     remaining = await gather_cancelling(
         *(
             openalex_get_json("/works", params=page_params(page), include_xpac=include_xpac, bulk=True)
@@ -230,7 +280,7 @@ async def _fetch_work_results(
     )
     for data in remaining:
         results.extend(data.get("results", []))
-    return results
+    return results, count, truncated
 
 
 def _researcher_datasets_filter(id: str, use_orcid: bool) -> str:
@@ -248,7 +298,11 @@ async def get_datasets_by_researcher_openalex(
     data_journal_counts = _empty_data_journal_counts()
     datasets: list[Work] = []
 
-    for raw_dataset in await _fetch_work_results(_researcher_datasets_filter(id, use_orcid), include_xpac):
+    raw_datasets, _total_count, _truncated = await _fetch_work_results(
+        _researcher_datasets_filter(id, use_orcid),
+        include_xpac,
+    )
+    for raw_dataset in raw_datasets:
         _update_domain_counts(raw_dataset, domain_counts)
         _update_data_journal_counts(raw_dataset, data_journal_counts)
         datasets.append(map_openalex_work(raw_dataset))
@@ -261,8 +315,32 @@ async def get_citing_works_openalex(
     include_xpac: bool = False,
     max_pages: int = MAX_WORK_PAGES,
 ) -> list[Work]:
-    raw_works = await _fetch_work_results(f"cites:{work_id}", include_xpac, max_pages=max_pages)
-    return [map_openalex_work(raw_work) for raw_work in raw_works]
+    page = await get_citing_works_page_openalex(
+        work_id,
+        include_xpac=include_xpac,
+        max_pages=max_pages,
+    )
+    return page.works
+
+
+async def get_citing_works_page_openalex(
+    work_id: str,
+    include_xpac: bool = False,
+    max_pages: int = MAX_WORK_PAGES,
+    *,
+    allow_truncated: bool = False,
+) -> CitingWorksPage:
+    raw_works, total_count, truncated = await _fetch_work_results(
+        f"cites:{work_id}",
+        include_xpac,
+        max_pages=max_pages,
+        allow_truncated=allow_truncated,
+    )
+    return CitingWorksPage(
+        works=[map_openalex_work(raw_work) for raw_work in raw_works],
+        total_count=total_count,
+        truncated=truncated,
+    )
 
 
 async def get_work_detail_openalex(work_id: str, include_xpac: bool = False) -> dict:

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException
 
 from src.services.openalex.works import (
-    get_citing_works_openalex,
+    get_citing_works_page_openalex,
     get_datasets_by_researcher_openalex,
     get_random_dataset_openalex,
     get_work_detail_openalex,
@@ -9,13 +9,17 @@ from src.services.openalex.works import (
     raw_work_to_response,
     work_to_response,
 )
-from src.services.s_index.calculator import calculate_dataset_s_index_detail, with_calculation_timeout
+from src.services.s_index.calculator import (
+    calculate_dataset_s_index_detail,
+    with_calculation_timeout,
+)
 
 router = APIRouter()
 
-# The cited-by endpoint returns the full citation list and is not used by the
-# frontend, so cap it well below the calculation paths' 50-page ceiling: a
-# 10,000-work response also stalls the event loop while it serializes.
+# The cited-by endpoint returns a browse-only citation list and is not used by
+# the frontend, so cap it well below the calculation paths' 100-page ceiling: a
+# 10,000-work response also stalls the event loop while it serializes. Unlike
+# calculation routes, this browse-only endpoint may return a labelled partial page.
 CITED_BY_MAX_PAGES = 10
 
 
@@ -59,12 +63,24 @@ async def get_dataset_detail(work_id: str):
 
 @router.get("/works/{work_id:path}/cited-by")
 async def get_work_citations(work_id: str):
-    works = await with_calculation_timeout(
-        get_citing_works_openalex(work_id, max_pages=CITED_BY_MAX_PAGES),
+    page = await with_calculation_timeout(
+        get_citing_works_page_openalex(
+            work_id,
+            max_pages=CITED_BY_MAX_PAGES,
+            allow_truncated=True,
+        ),
         "This work's citation list took too long to fetch. Please try again.",
     )
-    results = [work_to_response(work) for work in works]
-    return {"num_works": len(works), "results": results}
+    results = [work_to_response(work) for work in page.works]
+    returned_count = len(page.works)
+    return {
+        # Retained as a compatibility alias for the old returned-list count.
+        "num_works": returned_count,
+        "total_count": page.total_count,
+        "returned_count": returned_count,
+        "truncated": page.truncated,
+        "results": results,
+    }
 
 
 @router.get("/works/{work_id:path}")

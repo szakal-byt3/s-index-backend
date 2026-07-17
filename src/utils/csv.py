@@ -1,13 +1,16 @@
+import csv
 import io
 
-import pandas as pd
 from fastapi.responses import StreamingResponse
 
 
 def construct_csv(data: list[dict], filename: str = "openalex_data.csv") -> StreamingResponse:
-    df = pd.DataFrame(data)
     buf = io.StringIO()
-    df.to_csv(buf, index=False)
+    fieldnames = list(dict.fromkeys(key for row in data for key in row))
+    if fieldnames:
+        writer = csv.DictWriter(buf, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(data)
     buf.seek(0)
 
     return StreamingResponse(

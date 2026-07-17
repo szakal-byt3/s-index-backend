@@ -1,7 +1,7 @@
-from contextlib import asynccontextmanager
 import logging
 import time
 import uuid
+from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Request
@@ -9,9 +9,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from src.config.settings import settings
 from src.api.routes import health
-from src.api.routes.openalex import authors, sampling, s_index, works
+from src.api.routes.openalex import authors, s_index, sampling, works
+from src.config.settings import settings
 from src.core.http import set_http_client
 from src.services.openalex.client import (
     OpenAlexError,
@@ -19,7 +19,6 @@ from src.services.openalex.client import (
     OpenAlexRateLimitError,
     OpenAlexUpstreamError,
 )
-
 
 logging.basicConfig(
     level=settings.log_level.upper(),
@@ -97,12 +96,18 @@ def _openalex_error_content(request: Request, exc: OpenAlexError) -> dict:
     request_id = getattr(request.state, "request_id", None)
     content = {
         "detail": exc.message,
-        "source": "openalex",
+        "source": exc.source,
         "upstream_status": exc.upstream_status,
         "endpoint": exc.endpoint,
         "request_id": request_id,
-        "failure_hint": _openalex_failure_hint(exc),
+        "failure_hint": exc.failure_hint or _openalex_failure_hint(exc),
     }
+    if exc.error_code:
+        content["code"] = exc.error_code
+    for field in ("total_count", "max_results"):
+        value = getattr(exc, field, None)
+        if value is not None:
+            content[field] = value
     if exc.upstream_body:
         # This is intentionally included in the API response so browser DevTools
         # can show the exact OpenAlex diagnostic without needing server access.

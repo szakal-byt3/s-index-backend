@@ -1,5 +1,6 @@
 from enum import Enum
 
+
 class DataJournal(Enum):
     SCIENTIFIC_DATA_PUBS = "https://openalex.org/S2607323502"
     ESSD_PUBS = "https://openalex.org/S106909380"
